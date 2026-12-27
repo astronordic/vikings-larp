@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.2.0 (2026-12-27)
+
+**Your shaders are prepared once more:** the shader translator changed. The first start takes longer, later starts are fast again.
+
+- **Only Windows with an NVIDIA graphics card.** The game and the launcher now refuse to start anywhere else and say why: on AMD or Intel graphics, and on Linux through Wine or Proton. AMD and Intel processors are fine, and laptops with a second, integrated card use the NVIDIA one.
+- **FSR and XeSS are gone,** both upscaling and frame generation. DLSS does both. A saved choice of FSR or XeSS is read as the default. Without DLSS files the game uses its own upscaler, and frame generation needs the DLSS files from **Runtimes**.
+- The Linux scripts and all code, options, texts and downloads for other cards and systems are removed. FSR and XeSS files that you downloaded earlier stay in the folders `fsr` and `xess` and can be deleted.
+
 ## v0.1.1 (2026-12-27)
 
 **Your shaders are prepared once more:** the shader translator changed. The first start takes longer, later starts are fast again.

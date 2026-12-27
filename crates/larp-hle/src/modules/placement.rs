@@ -44,7 +44,7 @@
 //!   Background workers have a separate policy below. Host libraries and
 //!   driver threads retain the process mask. The process itself is not bound: a thread's mask
 //!   must lie inside its process's. A new thread starts with its process's
-//!   mask, not its creator's (on Windows; Wine's server does the same), so
+//!   mask, not its creator's (on Windows), so
 //!   each thread is bound by itself, before it runs anything of its own:
 //!   - the title's main thread first thing (`spawn_main`'s start, [`title_thread`]);
 //!   - every thread a title image creates: the title's `CreateThread` is
@@ -59,10 +59,7 @@
 //!   passed on either ([`SetThreadAffinityMask`]): it would take the thread
 //!   off those cores, or put it on one processor of them.
 //!
-//!   A thread the card driver starts from the host's own side under Proton
-//!   is not a Windows thread: it takes its creator's mask (Linux), which is
-//!   all of the process's processors unless a bound thread created it. A host
-//!   whose cores are all alike to the process binds nothing.
+//!   A host whose cores are all alike to the process binds nothing.
 //! - `no-lpe`: like `fast`, with a soft CPU-set preference for P and ring E
 //!   cores when the title has no hard binding and at least fourteen processors
 //!   remain after excluding LP-E cores.
@@ -375,7 +372,6 @@ pub fn start() {
     // The GPU's auto policy only calls the frame callback on large hybrids.
     // A real split needs it on homogeneous CCDs too. Keep explicit translator
     // overrides, especially LARP_THIN_CORES=all, and all non-split hosts intact.
-    #[cfg(windows)]
     if selected.layer.is_some() && auto_translators(std::env::var("LARP_THIN_CORES").ok().as_deref()) {
         // SAFETY: Windows supports concurrent environment access. This process
         // hasn't started any title lists or cached the translator policy yet.
@@ -393,7 +389,6 @@ pub fn start() {
     }
 }
 
-#[cfg(any(windows, test))]
 fn auto_translators(raw: Option<&str>) -> bool {
     raw.is_none_or(|value| value.trim().is_empty() || value.trim().eq_ignore_ascii_case("auto"))
 }
@@ -860,7 +855,6 @@ impl Drop for ProAudio {
     }
 }
 
-#[cfg(windows)]
 fn register_pro_audio() -> Option<ProAudio> {
     type Set = unsafe extern "system" fn(*const u16, *mut u32) -> *mut c_void;
     type Revert = unsafe extern "system" fn(*mut c_void) -> i32;
@@ -882,11 +876,6 @@ fn register_pro_audio() -> Option<ProAudio> {
     } else {
         Some(ProAudio { handle, revert })
     }
-}
-
-#[cfg(not(windows))]
-fn register_pro_audio() -> Option<ProAudio> {
-    None
 }
 
 // Keep real-time MMCSS scheduling opt-in on hybrid and small CPUs, where
@@ -972,14 +961,13 @@ fn full_speed(thread: *mut c_void) {
     };
     // SAFETY: `thread` is the calling thread's pseudo-handle or a handle
     // `CreateThread` just returned (full access); `state` outlives the call.
-    // Windows 10 before 1709 and Wine refuse the class: nothing changes.
+    // Windows 10 before 1709 refuses the class: nothing changes.
     unsafe {
         SetThreadInformation(thread, ThreadPowerThrottling, (&raw const state).cast(), size_of_val(&state) as u32);
     }
 }
 
 /// MXCSR's flush-to-zero (results) and denormals-are-zero (inputs) bits.
-#[cfg(target_arch = "x86_64")]
 const FTZ_DAZ: u32 = 0x8000 | 0x0040;
 
 /// Whether title threads get [`FTZ_DAZ`]: on unless `LARP_DENORMALS=keep`.
@@ -1001,7 +989,6 @@ pub(crate) fn console_float_mode() {
     if !flush_denormals() {
         return;
     }
-    #[cfg(target_arch = "x86_64")]
     {
         let mut csr = 0u32;
         // SAFETY: reads and writes this thread's SSE control word; only the
@@ -1977,7 +1964,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[cfg(windows)]
     #[test]
     fn title_audio_mmcss_reverts_on_self_demotion_and_can_register_again() {
         use super::{ProAudio, THREAD_PRIORITY_TIME_CRITICAL, TITLE_ATTEMPTED, current_thread, set_thread_priority};
@@ -2012,7 +1998,6 @@ pub(crate) mod tests {
         assert_eq!(REVERTS.load(Relaxed), 2);
     }
 
-    #[cfg(windows)]
     #[test]
     fn suspended_title_audio_registers_on_the_target_before_its_first_instruction() {
         use std::ptr::{null, null_mut};

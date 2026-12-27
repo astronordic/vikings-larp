@@ -105,7 +105,6 @@ In addition to Tequila's own development (**recompdev**, **Xmarc**), Tequila bui
 - **NVIDIA Image Scaling** by **NVIDIA** (MIT): sharpening (see `crates/larp-gpu/src/nis/LICENSE.txt`).
 - **Opus** 1.5.2 by **Xiph.Org** and contributors (BSD-3-Clause): audio decoding (see `third-party/opus-1.5.2/COPYING`).
 - **libdeflate** 1.27 by **Eric Biggers** (MIT): decompression (see `third-party/libdeflate-1.27/COPYING`).
-- **XiRIseven**, **portastorta** and **theolindqvistcode**: Linux launch scripts, build testing and Wine investigations (see `linux/README.md`).
 - **VI-Ultrawide** by **outcome**: ultrawide aspect-ratio support (see `licenses/VI-Ultrawide-CREDITS.txt`).
 - **LarpCity** (`gamingwithhomie69/larpcity`), **deebsy**, **SASKOMANDO** & **wh0am-i**: warm pipeline manifest foundation and mod loader support.
 - **PadLights** (`WaterFB/PadLights`): light colours of third-party RGB controllers, used with **WaterFB**'s permission and adapted by **Ememas07**.

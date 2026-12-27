@@ -544,7 +544,7 @@ pub(crate) fn append_scoped_bracket(
 /// Adapted from @frizzynero's Whiskey v0.1.2. Runtime recording only.
 /// Opt-in (default off, matching VODKA 0.7.7 and LMB 0.6.3 conservative sync
 /// defaults to prevent FG flicker and rare barrier-removal artifacts).
-/// Keep the experiment outside the pipeline manifest's LARP_/VKD3D_ inputs.
+/// Keep the experiment outside the pipeline manifest's LARP_ inputs.
 pub(crate) fn scoped_barriers() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -824,8 +824,7 @@ pub(crate) const FULL: Global = Global { sync: [SYNC_ALL, SYNC_ALL], access: [AC
 impl Global {
     /// Whether what follows it reads indirect arguments behind it: SyncAfter
     /// covers execute-indirect and AccessAfter names indirect arguments or
-    /// any access (the test vkd3d-proton makes,
-    /// `d3d12_barrier_invalidates_indirect_arguments`).
+    /// any access.
     pub(crate) fn orders_indirect(&self) -> bool {
         self.sync[1] & (SYNC_ALL | SYNC_EXECUTE_INDIRECT) != 0
             && (self.access[1] == ACCESS_COMMON || self.access[1] & ACCESS_INDIRECT_ARGUMENT != 0)
@@ -1488,8 +1487,6 @@ impl Read {
     /// the clamp's read of the record, a compute shader's (`crate::indirect`)
     /// that stands between them and the fetch: SyncAfter EXECUTE_INDIRECT gets
     /// COMPUTE_SHADING, AccessAfter INDIRECT_ARGUMENT gets SHADER_RESOURCE.
-    /// (vkd3d-proton's mapping of the two has both already; D3D12 does not
-    /// promise it.)
     fn widen(&mut self) {
         for g in &mut self.kept {
             let before = *g;
@@ -1856,8 +1853,7 @@ impl Wait {
     /// - Before the dump's copies: anything before; the copies after.
     ///
     /// A global barrier whose access before is any (COMMON) has any after:
-    /// D3D12 refuses another (the list does not close; vkd3d-proton takes
-    /// it), so such a wait names what follows by its sync.
+    /// D3D12 refuses another (the list does not close), so such a wait names what follows by its sync.
     fn global(self) -> Global {
         match self {
             Wait::CopyBefore => Global { sync: [SYNC_ALL, SYNC_COPY], access: [ACCESS_COMMON, ACCESS_COMMON] },
@@ -4402,7 +4398,7 @@ fn twin_call_skips_flush(queues: bool, any_out: bool) -> bool {
 // - Its compute UAV wait left out behind dispatches that touch nothing
 //   (`exact_compute_uav`, `store_prov_compute_uav_clean`): LMB clears that
 //   proof at every command its host records. Here the layer's own compute
-//   work (DLSS, ray reconstruction, XeSS, the frame warp, ray tracing
+//   work (DLSS, ray reconstruction, the frame warp, ray tracing
 //   builds, the indirect clamp) is recorded without moving the list's
 //   indirect epoch, and a title's wait behind an upscaler pass the layer
 //   replaced may be what orders that work: nothing here could tell.

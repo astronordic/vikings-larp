@@ -2178,12 +2178,10 @@ pub(crate) fn merged_stats() -> [u64; 3] {
 fn changed_runs(now: &[u8], was: &[u8]) -> impl Iterator<Item = (usize, usize)> {
     // Keep the scan lazy. Callers stop at their copy budget, even on a
     // whole page of alternating bytes.
-    #[cfg(target_arch = "x86_64")]
     let mut vector = (now.len().min(was.len()) >= 32 && std::is_x86_feature_detected!("avx2"))
         .then(|| changed_runs_avx2(now, was));
     let mut scalar = changed_runs_scalar(now, was);
     std::iter::from_fn(move || {
-        #[cfg(target_arch = "x86_64")]
         if let Some(runs) = &mut vector {
             return runs.next();
         }
@@ -2191,7 +2189,6 @@ fn changed_runs(now: &[u8], was: &[u8]) -> impl Iterator<Item = (usize, usize)> 
     })
 }
 
-#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn difference_mask(now: &[u8], was: &[u8]) -> u32 {
     use std::arch::x86_64::*;
@@ -2202,7 +2199,6 @@ unsafe fn difference_mask(now: &[u8], was: &[u8]) -> u32 {
     !(_mm256_movemask_epi8(_mm256_cmpeq_epi8(a, b)) as u32)
 }
 
-#[cfg(target_arch = "x86_64")]
 fn changed_runs_avx2(now: &[u8], was: &[u8]) -> impl Iterator<Item = (usize, usize)> {
     let n = now.len().min(was.len());
     let mut start = None;
@@ -2290,7 +2286,6 @@ mod changed_run_avx2_tests {
         assert!(changed_runs(&old, &old).is_empty());
     }
 
-    #[cfg(target_arch = "x86_64")]
     #[test]
     fn changed_runs_avx2_matches_scalar_on_random_buffers() {
         if !std::is_x86_feature_detected!("avx2") {
@@ -6542,8 +6537,7 @@ pub(crate) fn try_found(address: u64, len: u64) -> Result<Option<Found>, UploadU
     Ok(lookup(address, len, end, None)?.map(Found::Shared))
 }
 
-/// The first 64 KiB of the address space: never mapped on Windows (nor
-/// under Wine), and no title memory on the console.
+/// The first 64 KiB of the address space: never mapped on Windows, and no title memory on the console.
 ///
 /// An ask for title memory there outside any buffer gets no copy, nor an
 /// ask outside buffers whose window would begin there (`loose`): the caller
@@ -6552,8 +6546,7 @@ pub(crate) fn try_found(address: u64, len: u64) -> Result<Option<Found>, UploadU
 /// buffer or shader resource view there is bound to a buffer of zeros
 /// (`crate::draw`, [`zeros`]): what a null view reads. Such an ask would
 /// otherwise make the 4 MiB window at 0, whose bytes are whatever the host
-/// has from 0x10000 on (on Wine a thread's stack, read through its guard
-/// page).
+/// has from 0x10000 on.
 ///
 /// One run: the window at 0 refreshed 0.4-3.1 times a frame, each time all
 /// 4 MiB from 0 (1.6-13 MB a frame, 1-45 ms): only a root shader
@@ -7781,8 +7774,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
     // directory of title memory by address (`crate::memory`), which makes
     // a copy for a 64 KiB page a shader reached by a raw address (the
     // structure builder's stages reached page 0x10000) and asks for the page's start
-    // without a length; on Wine 0x10000 holds a thread's stack ("a copy of
-    // title memory spans a guard page ... copy=0x0+0x400000 region=0x11000").
+    // without a length.
     if start < NULL_PAGE {
         #[cfg(feature = "diagnostics")]
         say_null_ask(address, end - address, std::panic::Location::caller());
@@ -10894,7 +10886,6 @@ mod close_upload_tests {
     }
 
     /// The bytes of `send` in its upload memory.
-    #[cfg(windows)]
     fn uploaded(send: &OwnedSend) -> Vec<u8> {
         use windows::Win32::Graphics::Direct3D12::D3D12_RANGE;
 
@@ -10914,17 +10905,14 @@ mod close_upload_tests {
 
     /// Takes are numbered above every finished submission, as a real one
     /// is: no arena rewinds while a test still reads its pieces.
-    #[cfg(windows)]
     fn take(number: &mut u64) -> Vec<OwnedSend> {
         *number += 1;
         owned_sends(*number)
     }
 
     /// A taken buffer over `bytes`, with its copy made and nothing queued.
-    #[cfg(windows)]
     struct Taken(usize);
 
-    #[cfg(windows)]
     impl Taken {
         fn new(bytes: &[u8]) -> (Taken, Arc<Shadow>) {
             let start = bytes.as_ptr() as usize;
@@ -10937,7 +10925,6 @@ mod close_upload_tests {
         }
     }
 
-    #[cfg(windows)]
     impl Drop for Taken {
         fn drop(&mut self) {
             COPYING.set(None);
@@ -10947,7 +10934,6 @@ mod close_upload_tests {
         }
     }
 
-    #[cfg(windows)]
     fn device() {
         crate::host::host().expect("a D3D12 device with enhanced barriers");
         assert!(copy_off_lock(), "run without LARP_UNLOCK_COPY_OFFLOCK=0");
@@ -10957,7 +10943,6 @@ mod close_upload_tests {
     /// One close on the real path: its upload is queued and the lock let go
     /// before it reads; the title writes the buffer meanwhile; a take on
     /// another thread waits for the copy and gets the later bytes.
-    #[cfg(windows)]
     #[test]
     #[ignore = "requires an isolated process and a D3D12 device with enhanced barriers"]
     fn a_close_reads_with_the_lock_let_go_and_a_take_waits_for_it() {
@@ -11010,7 +10995,6 @@ mod close_upload_tests {
     /// the title writes the buffer and closes it again on another thread.
     /// The second close is not cut until the first has read; the take gets
     /// the first alone and the next take the second, whole.
-    #[cfg(windows)]
     #[test]
     #[ignore = "requires an isolated process and a D3D12 device with enhanced barriers"]
     fn a_second_close_of_a_buffer_waits_for_the_first_ones_read_across_a_take() {
@@ -11078,7 +11062,6 @@ mod close_upload_tests {
     /// Closes of several buffers on several threads while another thread
     /// takes: every upload taken is one whole snapshot, and each buffer's
     /// come in the order it closed.
-    #[cfg(windows)]
     #[test]
     #[ignore = "requires an isolated process and a D3D12 device with enhanced barriers"]
     fn closes_on_many_threads_are_taken_whole_and_in_each_buffers_order() {

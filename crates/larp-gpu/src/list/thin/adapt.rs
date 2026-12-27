@@ -2,10 +2,10 @@
 //! written down, chosen by trying both while the title runs.
 //!
 //! Why: testers' A/Bs of the deferral (larpcity/larp#2837) split by machine.
-//! Where cores sit idle (an 18-core Xeon, 12- and 16-core Ryzens under
-//! Linux, X3D parts) our threads take the translation off the title's
+//! Where cores sit idle (an 18-core Xeon, 12- and 16-core Ryzens,
+//! X3D parts) our threads take the translation off the title's
 //! render workers and frames are 12-24% shorter. Where the title already
-//! keeps the cores busy (a 5700G, a 5900X under Windows with an RTX 4090),
+//! keeps the cores busy (a 5700G, a 5900X with an RTX 4090),
 //! our threads compete with the title's, the submission waits for a list a
 //! descheduled thread of ours holds, and frames come long and short in turn.
 //! Neither core counts nor cache sizes told the two apart beforehand; the

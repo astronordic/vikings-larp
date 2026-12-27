@@ -1313,7 +1313,6 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dtid : SV
 pub(super) mod tests {
     use std::time::{Duration, Instant};
 
-    use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
     use windows::core::Interface;
 
     use super::*;
@@ -1354,9 +1353,7 @@ pub(super) mod tests {
 
     impl Fixture {
         pub fn new() -> Self {
-            let mut device = None;
-            unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_11_0, &mut device).unwrap() };
-            Self::on_device(device.unwrap())
+            Self::on_device(crate::host::test_device().unwrap())
         }
 
         pub fn on_device(device: ID3D12Device) -> Self {

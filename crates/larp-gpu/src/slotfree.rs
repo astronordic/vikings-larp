@@ -87,10 +87,10 @@ use std::time::{Duration, Instant};
 const FRAMES: u64 = 3;
 
 /// The swap chain's buffers, as `crate::host`'s private `buffers` reckons
-/// them: Streamline's count while it owns the swap chain (and XeFG does not),
-/// else `LARP_SWAP_BUFFERS` (2 to 4, 3 when unset or unreadable).
+/// them: Streamline's count while it owns the swap chain, else
+/// `LARP_SWAP_BUFFERS` (2 to 4, 3 when unset or unreadable).
 pub(crate) fn swap_buffers() -> u64 {
-    if !crate::xefg::on() && crate::streamline::owns_swap_chain() {
+    if crate::streamline::owns_swap_chain() {
         u64::from(crate::streamline::buffers())
     } else {
         static COUNT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
@@ -316,9 +316,9 @@ static FRAME: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 static MOST: AtomicU64 = AtomicU64::new(0);
 static EARLY_SAID: AtomicU64 = AtomicU64::new(0);
 /// Adapted from lemonteaau's iceboerg00/larp-amd#209 via vodka-rdna
-/// 1d86ea3. A Radeon draw can still read the descriptor and its stride
-/// after the title has cleared the record. Keep a separate index because
-/// registration must precede that clear, before the slot enters the FIFO.
+/// 1d86ea3: the slots waiting here, for the diagnostics. A separate index,
+/// because registration must precede the clear of the record, before the slot
+/// enters the FIFO.
 // At 32-byte strides the pool normally spans one or two 16 MiB
 // regions. Preserve the low five bits in the key so differently aligned
 // addresses never alias. Readers never wait for region initialization.
@@ -363,6 +363,7 @@ impl Holds {
         word.fetch_or(mask, Release);
     }
 
+    #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     fn contains(&self, slot: u64) -> bool {
         // A missing first region is already a fast negative. Read the
         // bitmap directly: it also covers holds before record clear and
@@ -405,15 +406,11 @@ impl Holds {
 static WAITING: Holds = Holds { first: OnceLock::new() };
 
 fn track_holds() -> bool {
-    cfg!(feature = "diagnostics") || larp_shader::emit::host_is_amd()
-}
-
-/// The title pool detour owns the eventual return of every freed slot.
-pub(crate) fn active() -> bool {
-    PUSH.load(Relaxed) != 0
+    cfg!(feature = "diagnostics")
 }
 
 /// Whether the slot at `slot` (its record's address) waits here for its push.
+#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 pub(crate) fn waits(slot: u64) -> bool {
     WAITING.contains(slot)
 }

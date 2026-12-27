@@ -20,8 +20,6 @@ use windows::core::{Interface, PCSTR};
 use super::{Shader, Translated};
 use crate::host::{FastMap, host};
 
-#[path = "compiler_guard.rs"]
-pub(crate) mod compiler_guard;
 
 /// Promoted table SRVs of which the title's program reads less than the 16
 /// bytes every one is promoted with at least: the program, the table's slot,
@@ -321,7 +319,7 @@ fn dual_source(t: &D3D12_RENDER_TARGET_BLEND_DESC) -> bool {
 }
 
 /// The console ignores blending on integer targets. The world enables it
-/// on an `R8_UINT` target, which causes vkd3d-proton to reject the pipeline
+/// on an `R8_UINT` target, which the host may reject
 /// with `E_INVALIDARG`. Expand shared blend descriptions so we can disable
 /// blending on those targets while preserving the other targets' settings.
 fn host_blend(blend: &D3D12_BLEND_DESC, targets: &D3D12_RT_FORMAT_ARRAY) -> D3D12_BLEND_DESC {
@@ -1857,7 +1855,7 @@ impl HostPipeline {
         let mut whole = None;
         if mesh.is_some()
             && let [Some(ms), Some(ps)] = &dxils[..]
-            && let Some(pair) = super::meshtrim::trim(host, ms, ps)
+            && let Some(pair) = super::meshtrim::trim(ms, ps)
         {
             whole = Some(std::mem::replace(&mut dxils, pair.map(|bytes| Some(Arc::from(bytes))).to_vec()));
         }
@@ -3467,7 +3465,7 @@ mod tests {
         expected.RenderTarget[0].BlendEnable = false.into();
         assert_eq!(host_blend(&g.blend, &g.targets), expected);
 
-        // A shared blend for mixed integer and normalized targets on vkd3d-proton.
+        // A shared blend for mixed integer and normalized targets.
         g.targets.NumRenderTargets = 2;
         g.blend.IndependentBlendEnable = false.into();
         g.blend.RenderTarget[0].DestBlend = D3D12_BLEND_INV_SRC_ALPHA;

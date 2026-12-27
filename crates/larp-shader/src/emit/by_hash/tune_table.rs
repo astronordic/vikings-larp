@@ -1361,7 +1361,7 @@ mod tests {
         let (prof, tv) = measured_pair(sample).unwrap();
         assert_eq!(opt_profile_of(sample), prof);
         assert_eq!(tune_for(sample), Some(tv));
-        // Off NVIDIA Wave32 (AMD / Intel Arc): inactive even with native f16.
+        // Off NVIDIA Wave32 (no card known): inactive even with native f16.
         TEST_TUNED_HOST.set(Some(false));
         assert_eq!(measured_default(sample), None);
         assert_eq!(opt_profile_of(sample), super::super::OptProfile::Auto);
@@ -1596,7 +1596,6 @@ mod tests {
         assert_eq!(tune_json(Some(OsStr::new(" OFF ")), Some(&exe)), None);
         assert_eq!(tune_json(Some(OsStr::new(" other.json ")), Some(&exe)), named("other.json"));
         assert_eq!(tune_json(None, None), None);
-        #[cfg(windows)]
         {
             use std::os::windows::ffi::OsStringExt;
             let unpaired = std::ffi::OsString::from_wide(&[u16::from(b'x'), 0xD800]);

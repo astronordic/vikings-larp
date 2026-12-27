@@ -1,7 +1,6 @@
 //! Replacements for programs that do not translate: the build's folder serves one only where
 //! its `.interface` file declares what the console layout leaves out
 //! (`larp_gpu::shader_replace::without_translation`).
-#![cfg(windows)]
 
 use larp_gpu::shader_replace;
 use larp_shader::emit::{self, SLOT_SHIFTS, SLOT_STRIDES, SLOT_TABLES, USER_GROUP_BASE};

@@ -29,7 +29,7 @@
 // Why this file exists. The console reserves the slots once per wave of 64, after the loop, with one atomic by
 // the first lane and the others' ranks from the lane masks. The translation does it inside the loop's exit,
 // once per host wave and per exit iteration, with an elected lane, a ballot and a lane read of the base. On an
-// RTX 4080 under vkd3d-proton (32-lane waves, 2026-12-06) the water lit by local lights then came out dark,
+// RTX 4080 (32-lane waves, 2026-12-06) the water lit by local lights then came out dark,
 // except the tiles at bits 0 and 16 of each mask word: the lanes that always make their own reservation. With
 // this file the same view, all 853 of its tiles in the local list, is lit right. Here every tile takes its slot
 // with one atomic add on its own, and no wave operation is used. The order of the entries inside a list is not

@@ -14,15 +14,13 @@
 //! a blob's name ([`places`]): blobs written before this are not read.
 //! Only VODKA's own blob names change: the serialized root signatures stay
 //! byte for byte the same, so the driver's own shader cache still serves
-//! what it holds, and pipelines without static samplers, AMD, Intel and Wine
-//! are as before.
+//! what it holds, and pipelines without static samplers are as before.
 
 use std::sync::{Mutex, OnceLock};
 
 use larp_shader::emit::StaticSampler;
 use windows::Win32::Graphics::Direct3D::ID3DBlob;
 use windows::Win32::Graphics::Direct3D12::*;
-use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter1, IDXGIFactory4};
 
 /// Filter, the three address modes, LOD bias (bits), anisotropy, comparison,
 /// border, least and greatest LOD (bits).
@@ -78,15 +76,12 @@ struct Made {
 // SAFETY: D3D12 objects are free-threaded; these are only held.
 unsafe impl Send for Made {}
 
-/// Set by [`prime`] where the order matters (NVIDIA, native Windows).
+/// Set by [`prime`].
 static MADE: OnceLock<Mutex<Made>> = OnceLock::new();
 
 /// Makes the title's samplers in their order. Called right after the device
 /// is made, before anything else has a static sampler.
 pub(crate) fn prime(device: &ID3D12Device) {
-    if crate::host::on_wine() || !nvidia(device) {
-        return;
-    }
     let mut roots = Vec::with_capacity(TITLE.len());
     for w in &TITLE {
         match root_with(device, w) {
@@ -98,7 +93,7 @@ pub(crate) fn prime(device: &ID3D12Device) {
             }
         }
     }
-    tracing::info!(samplers = roots.len(), "static samplers: made first, in a fixed order (NVIDIA)");
+    tracing::info!(samplers = roots.len(), "static samplers: made first, in a fixed order");
     let _ = MADE.set(Mutex::new(Made { samplers: TITLE.to_vec(), _roots: roots }));
 }
 
@@ -136,7 +131,7 @@ fn sharper(mut s: StaticSampler, bias: f32) -> StaticSampler {
 }
 
 /// What the name of a blob takes besides its root signature: the places of
-/// its samplers. Empty without samplers and where the order does not matter.
+/// its samplers. Empty without samplers and where [`prime`] did not run.
 /// For a sampler not in [`TITLE`] the place is this run's own, and so is the
 /// name: a later run never reads the blob. Call before the root signature is
 /// made.
@@ -174,8 +169,8 @@ pub(crate) fn take_run_own() -> bool {
 }
 
 /// What [`places`] puts in this run's names, for the identity of the
-/// pipelines' warm manifest (`super::manifest`): nothing where the order does
-/// not matter, the places of [`TITLE`] when [`prime`] made it whole, or this
+/// pipelines' warm manifest (`super::manifest`): nothing where [`prime`] did
+/// not run, the places of [`TITLE`] when [`prime`] made it whole, or this
 /// run's own places when it refused one.
 pub(crate) fn identity() -> &'static [u8] {
     let Some(made) = MADE.get() else {
@@ -227,16 +222,6 @@ fn encode(places: &[(u32, Option<u128>)]) -> Vec<u8> {
 fn run() -> u128 {
     static RUN: OnceLock<u128> = OnceLock::new();
     *RUN.get_or_init(|| std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_nanos()) ^ u128::from(std::process::id()) << 96)
-}
-
-fn nvidia(device: &ID3D12Device) -> bool {
-    // SAFETY: plain calls on live objects.
-    unsafe {
-        CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
-            .and_then(|f| f.EnumAdapterByLuid::<IDXGIAdapter1>(device.GetAdapterLuid()))
-            .and_then(|a| a.GetDesc1())
-            .is_ok_and(|d| d.VendorId == 0x10de)
-    }
 }
 
 fn words(s: &StaticSampler) -> Words {

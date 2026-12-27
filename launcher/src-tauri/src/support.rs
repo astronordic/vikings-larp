@@ -69,8 +69,8 @@ pub struct Anonymizer {
 impl Anonymizer {
     pub fn from_env() -> Self {
         let var = |key| std::env::var(key).ok().filter(|v| !v.trim().is_empty());
-        let profile = var("USERPROFILE").or_else(|| var("HOME"));
-        let name = var("USERNAME").or_else(|| var("USER")).or_else(|| {
+        let profile = var("USERPROFILE");
+        let name = var("USERNAME").or_else(|| {
             profile
                 .as_deref()
                 .and_then(|p| Path::new(p).file_name())
@@ -239,21 +239,6 @@ fn redact_bearer(line: &str) -> String {
         }
         None => line.to_owned(),
     }
-}
-
-/// Keeps the last `count` lines of `text`.
-pub fn tail(text: &str, count: usize) -> &str {
-    let mut seen = 0;
-    for (at, _) in text.rmatch_indices('\n') {
-        if at + 1 == text.len() {
-            continue;
-        }
-        seen += 1;
-        if seen == count {
-            return &text[at + 1..];
-        }
-    }
-    text
 }
 
 fn read_end(path: &Path) -> Option<String> {
@@ -666,13 +651,6 @@ mod tests {
         ] {
             assert_eq!(a.clean(line), line);
         }
-    }
-
-    #[test]
-    fn tail_keeps_the_last_lines() {
-        assert_eq!(tail("a\nb\nc\nd\n", 2), "c\nd\n");
-        assert_eq!(tail("a\nb", 5), "a\nb");
-        assert_eq!(tail("a\nb\nc", 1), "c");
     }
 
     #[test]

@@ -54,8 +54,8 @@
     // host thread ran two console lanes, and the wave-wide values these programs steer their
     // filtering by ("every lane's three weights are 1.0", "every lane holds the first lane's
     // value", the wave's least and greatest depth ratio, "some lane's sample is below 0") came
-    // out tile by tile in dark blocks on foliage, fences and clothes, on an RTX 4080 under
-    // Proton. The stripped form keeps the 64 console lanes of a wave together and leaves them
+    // out tile by tile in dark blocks on foliage, fences and clothes, on an RTX 4080.
+    // The stripped form keeps the 64 console lanes of a wave together and leaves them
     // out of the skips; with it the blocks are gone (seen in game, 2026-12-05).
     0xf133e35efed2a48a, // CS_ShadowRenderTiledCascadesAlphaCBPPPC (without skips, scalars followed)
     0x20b78ee12ecdb57d, // CS_ShadowRenderTiledCascadesCBPPPC (without skips, scalars followed)

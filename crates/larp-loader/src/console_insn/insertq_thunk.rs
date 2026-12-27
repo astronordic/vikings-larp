@@ -173,10 +173,8 @@ fn span(at: u64, n: usize) -> Option<(u64, usize)> {
     })
 }
 
-#[cfg(windows)]
 pub(super) use host::{configure, patch, resumes};
 
-#[cfg(windows)]
 mod host {
     use super::{Layout, SITES, SLOT, SWITCH, layout, site_bytes, span};
     use std::sync::atomic::{
@@ -594,7 +592,6 @@ mod tests {
     /// Runs each thunk natively, for the title's fields and the edges, with
     /// register pairs across xmm0..xmm15, against the emulator's `insertq`:
     /// every other XMM register, the flags and the stack pointer unchanged.
-    #[cfg(all(windows, target_arch = "x86_64"))]
     #[test]
     fn thunks_do_what_the_emulator_does_and_keep_everything_else() {
         use std::arch::x86_64::__m128i;
@@ -696,7 +693,6 @@ mod tests {
         unsafe { VirtualFree(page as _, 0, MEM_RELEASE) };
     }
 
-    #[cfg(windows)]
     #[test]
     fn tried_table_updates_in_place_and_stops_at_capacity() {
         use super::host::{forget_patch_in, has_free_slot_in, remember_in, tried_in};
@@ -740,7 +736,6 @@ mod tests {
         assert_eq!(tried_in(&table, 0x1_4000_2000), Some(false));
     }
 
-    #[cfg(windows)]
     #[test]
     fn replace_rejects_full_table_and_bad_length_before_placing() {
         use super::host::{Pool, State, remember_in, replace_with};
@@ -789,7 +784,6 @@ mod tests {
 
     /// Placing additional thunks into a live thunk page must never drop execute
     /// permission from earlier thunks that another thread is actively calling.
-    #[cfg(all(windows, target_arch = "x86_64"))]
     #[test]
     fn placing_more_thunks_keeps_existing_thunks_executable_concurrently() {
         use super::host::Pool;
@@ -909,7 +903,6 @@ mod tests {
 
     /// Feed simultaneous stale faults through the real exception path, even
     /// on an SSE4a host. Rerun with LARP_PATCH_INSERTQ=0 to check the opt-out.
-    #[cfg(all(windows, target_arch = "x86_64"))]
     #[test]
     fn concurrent_faults_honor_the_switch_and_resume_at_registered_calls() {
         use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, RtlLookupFunctionEntry};
@@ -992,7 +985,6 @@ mod tests {
     /// handler into `console_insn::emulate`, as in the title) and as a call
     /// to its thunk, on this host. Only meaningful without SSE4a. Run with
     /// `cargo test -p larp-loader --release -- --ignored --nocapture insertq_cost`.
-    #[cfg(all(windows, target_arch = "x86_64"))]
     #[test]
     #[ignore = "a measurement, not a check"]
     fn insertq_cost_emulated_and_as_a_thunk() {

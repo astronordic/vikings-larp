@@ -83,9 +83,7 @@ impl Kinds {
 }
 
 // VODKA v0.8.0 #4047 (GPL-3.0-or-later): the root signature is made in code
-// ([`root_signature`]), not embedded with `[RootSignature(...)]`: Wine's
-// `vkd3d-shader` compiler drops that attribute, and `CreateRootSignature` on
-// its blob fails, which left Ray Reconstruction without guides on Proton.
+// ([`root_signature`]), not embedded with `[RootSignature(...)]`.
 const SOURCE: &str = r#"
 cbuffer Constants : register(b0) {
     uint width;
@@ -1135,11 +1133,10 @@ mod tests {
         assert_eq!((none[16], none[17], none[18], none[19]), (0, 0, 0, 0));
     }
 
-    /// VODKA #4047: no embedded root signature (Wine's compiler drops it);
-    /// the one made in code covers every constant and view the shader names.
+    /// VODKA #4047: no embedded root signature; the one made in code covers every constant and view the shader names.
     #[test]
     fn the_root_signature_is_made_in_code_and_matches_the_shader() {
-        assert!(!SOURCE.contains("RootSignature"), "vkd3d-shader drops an embedded root signature");
+        assert!(!SOURCE.contains("RootSignature"), "the root signature is made in code");
         assert_eq!(CONSTANTS as usize, constants([1920, 1080], None, None, false, None).len());
         for t in 0..SRVS {
             assert!(SOURCE.contains(&format!("register(t{t})")), "t{t}");
@@ -1152,14 +1149,9 @@ mod tests {
         let [srv, uav] = ranges();
         assert_eq!((srv.NumDescriptors, srv.OffsetInDescriptorsFromTableStart), (SRVS, 0));
         assert_eq!((uav.NumDescriptors, uav.OffsetInDescriptorsFromTableStart), (UAVS, SRVS));
-        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
-        let mut device: Option<ID3D12Device> = None;
-        // SAFETY: plain device creation on the default adapter.
-        if unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_11_0, &mut device) }.is_err() {
-            return;
-        }
+        let Ok(device) = crate::host::test_device() else { return };
         let map = Map::parse(super::super::BUILT_IN).unwrap();
-        assert!(Made::new(&device.unwrap(), Kinds::of(&map)).is_ok(), "the PSO takes the code-made root signature");
+        assert!(Made::new(&device, Kinds::of(&map)).is_ok(), "the PSO takes the code-made root signature");
     }
 
     /// NEAT `0b50429`: the OCT24 unwritten test reads the whole normal texel, and the

@@ -327,12 +327,7 @@ mod tests {
     #[test]
     #[ignore = "requires a hardware D3D12 adapter"]
     fn a_count_ends_and_is_sent_again() {
-        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
-        use windows::Win32::Graphics::Direct3D12::D3D12CreateDevice;
-        let mut device: Option<ID3D12Device> = None;
-        // SAFETY: the default adapter and an out pointer of ours.
-        unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) }.unwrap();
-        let mut load = Load::new(&device.unwrap()).unwrap();
+        let mut load = Load::new(&crate::host::test_device().unwrap()).unwrap();
         let began = Instant::now();
         while began.elapsed() < Duration::from_secs(3) {
             load.send().unwrap();

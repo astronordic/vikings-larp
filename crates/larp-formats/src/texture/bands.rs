@@ -96,7 +96,6 @@ fn serve(queue: &'static Queue) {
     }
 }
 
-#[cfg(windows)]
 fn below_normal() {
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -107,9 +106,6 @@ fn below_normal() {
     // SAFETY: the calling thread's pseudo handle, and a valid priority.
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
 }
-
-#[cfg(not(windows))]
-fn below_normal() {}
 
 pub(super) fn run(count: usize, work: &Work<'_>) {
     if count <= 1 {

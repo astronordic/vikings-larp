@@ -411,11 +411,7 @@ mod tests {
 
     #[test]
     fn mask_combiner_writes_a_binary_mask_from_one_or_both_inputs_on_d3d12() {
-        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
-
-        let mut device: Option<ID3D12Device> = None;
-        unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_11_0, &mut device).unwrap() };
-        let device = device.unwrap();
+        let device = crate::host::test_device().unwrap();
         let pass = make_for_device(&device).expect("mask combiner PSO");
 
         unsafe {

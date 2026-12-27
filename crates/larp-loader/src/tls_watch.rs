@@ -27,10 +27,7 @@
 //! pointer and the stack's return addresses.
 //!
 //! Windows sets a thread's own debug registers through `NtSetContextThread`
-//! on the current thread. Wine's ntdll has wineserver write them through
-//! ptrace (`PTRACE_POKEUSER`), which ntdll permits for the server with
-//! `PR_SET_PTRACER`; that fails when the process is already traced, and the
-//! read-back then shows it.
+//! on the current thread; the read-back shows whether they took.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};

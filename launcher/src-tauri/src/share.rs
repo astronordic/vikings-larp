@@ -180,6 +180,8 @@ pub fn settings_changes(incoming: &Values) -> Values {
     settings::shareable_keys()
         .filter(|key| !LOCAL_SETTINGS.contains(key))
         .filter_map(|key| match incoming.get(key) {
+            // Files of older versions name upscalers that are gone.
+            Some(value) if matches!(value.as_str(), "fsr" | "xess") => Some((key.to_owned(), settings::DEFAULT.to_owned())),
             Some(value) if settings::valid_choice(key, value) => Some((key.to_owned(), value.clone())),
             Some(_) => None,
             None => Some((key.to_owned(), settings::DEFAULT.to_owned())),
@@ -252,7 +254,7 @@ mod tests {
         theirs.subrender_workers = 8;
         theirs.async_compute = false;
         theirs.resolution = "1920x1080".into();
-        let file = build(&theirs, &values(&[("upscaler", "fsr"), ("hdr", "off"), ("reflex", "boost")])).unwrap();
+        let file = build(&theirs, &values(&[("upscaler", "off"), ("hdr", "off"), ("reflex", "boost")])).unwrap();
         let bytes = serde_json::to_vec(&file).unwrap();
         let parsed = parse(&bytes).unwrap();
 
@@ -266,7 +268,7 @@ mod tests {
         assert_eq!(taken, 3);
 
         let changes = settings_changes(&parsed.settings);
-        assert_eq!(changes["upscaler"], "fsr");
+        assert_eq!(changes["upscaler"], "off");
         assert_eq!(changes["reflex"], "boost");
         assert_eq!(changes["frame_generation"], settings::DEFAULT);
         for key in LOCAL_SETTINGS {
@@ -282,6 +284,15 @@ mod tests {
         let changes = settings_changes(&values(&[("upscaler", "magic"), ("not_a_key", "1")]));
         assert!(!changes.contains_key("upscaler"));
         assert!(!changes.contains_key("not_a_key"));
+    }
+
+    #[test]
+    fn upscalers_that_are_gone_become_the_default() {
+        for gone in ["fsr", "xess"] {
+            let changes = settings_changes(&values(&[("upscaler", gone), ("frame_generator", gone)]));
+            assert_eq!(changes["upscaler"], settings::DEFAULT);
+            assert!(!changes.contains_key("frame_generator"));
+        }
     }
 
     #[test]
@@ -320,13 +331,13 @@ mod tests {
 
         let mut theirs = LaunchOptions::default();
         theirs.rt = "off".into();
-        let file = build(&theirs, &values(&[("upscaler", "fsr"), ("reflex", "boost"), ("hdr", "off")])).unwrap();
+        let file = build(&theirs, &values(&[("upscaler", "off"), ("reflex", "boost"), ("hdr", "off")])).unwrap();
         let shared = dir.path().join("friend.json");
         fs::write(&shared, serde_json::to_vec(&file).unwrap()).unwrap();
 
         let imported = import(&base, &shared, &data, Config::default()).unwrap();
         assert_eq!(imported.config.launch.rt, "off");
-        assert_eq!(imported.values.get("upscaler").map(String::as_str), Some("fsr"));
+        assert_eq!(imported.values.get("upscaler").map(String::as_str), Some("off"));
         assert_eq!(imported.values.get("reflex").map(String::as_str), Some("boost"));
         assert_eq!(imported.values.get("hdr").map(String::as_str), Some("on"));
         assert_ne!(imported.values.get("frame_generation").map(String::as_str), Some("2x"));

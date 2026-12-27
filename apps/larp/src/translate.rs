@@ -200,16 +200,15 @@ impl VertexStubs {
 
 fn check_pipeline(
     (h, stub_ps): &(Host, emit::HostShader),
-    hash: &str,
     shader: &emit::HostShader,
     stubs: &mut VertexStubs,
 ) -> Result<(), String> {
-    larp_gpu::pipeline::with_offline_shader(hash, shader.stage, || match shader.stage {
+    match shader.stage {
         HwStage::Vs => h.pipeline(shader, stub_ps).map(drop),
         HwStage::Cs => h.compute_pipeline(shader).map(drop),
         HwStage::Ms => h.mesh_pipeline(shader, stub_ps).map(drop),
         _ => h.pipeline(stubs.vertex(shader)?.as_ref(), shader).map(drop),
-    })
+    }
 }
 
 pub fn run(
@@ -227,11 +226,7 @@ pub fn run(
     if let Some(n) = std::env::var("LARP_HOST_MAX_WAVE").ok().and_then(|v| v.parse().ok()) {
         larp_shader::emit::set_host_max_wave(n);
     }
-    let nvidia = std::env::var("LARP_HOST_NVIDIA").ok().is_some_and(|v| {
-        let s = v.trim();
-        s == "1" || s.eq_ignore_ascii_case("on") || s.eq_ignore_ascii_case("true")
-    });
-    larp_shader::emit::set_host_nvidia(nvidia);
+    larp_shader::emit::set_host_nvidia(true);
     if let Ok(v) = std::env::var("LARP_HOST_NATIVE_16BIT") {
         let s = v.trim();
         let on = s == "1" || s.eq_ignore_ascii_case("on") || s.eq_ignore_ascii_case("true");
@@ -249,7 +244,7 @@ pub fn run(
     let device = open_host(pipelines, larp_gpu::shader_cache::pipeline_host)?.map(|h| (h, host::stub_ps()));
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
     let threads = worker_threads(
-        jobs, logical, pipelines, emit::host_is_amd(), larp_gpu::pipeline::compile_slots,
+        jobs, logical, pipelines, larp_gpu::pipeline::compile_slots,
     );
     let seen = Mutex::new(HashSet::new());
     let total = Mutex::new(Tally::default());
@@ -563,7 +558,7 @@ fn translate_program(
                                 t.lines.push(format!("{}  replaced by {}", label(), file.display()));
                             }
                         }
-                        check(shader, hash, t, checks, label);
+                        check(shader, t, checks, label);
                     }
                     Err(ShaderError::Unsupported { offset, what }) => t
                         .fail(format!("emit: {what}"), || {
@@ -593,7 +588,7 @@ fn translate_program(
                 if t.list {
                     t.lines.push(format!("{}  replaced without a translation by {}", label(), file.display()));
                 }
-                check(shader, hash, t, checks, label);
+                check(shader, t, checks, label);
             }
             None => shader_replace::untranslated(hash, stage),
         }
@@ -604,7 +599,6 @@ fn translate_program(
 /// Validates an emitted shader if asked to.
 fn check(
     mut shader: emit::HostShader,
-    hash: &str,
     t: &mut Tally,
     checks: &mut Checks,
     label: impl Fn() -> String,
@@ -640,10 +634,8 @@ fn check(
             &shader.dxil,
         );
     }
-    if let Some(device) = checks.host
-        && !larp_gpu::pipeline::left_out_on_amd(hash)
-    {
-        match check_pipeline(device, hash, &shader, &mut checks.stubs) {
+    if let Some(device) = checks.host {
+        match check_pipeline(device, &shader, &mut checks.stubs) {
             Ok(()) => {
                 *counter(t, shader.stage, 3) += 1;
                 if t.list {
@@ -909,28 +901,19 @@ fn spawn_workers<'scope, 'env: 'scope>(
 /// How many threads translate (`jobs`, else every one of `logical`
 /// processors). With `pipelines` each also has the host driver compile,
 /// which commits memory of its own: at most as many as a run's workers
-/// (three quarters of the processors, 2 to 24, at most 8 on an AMD card
-/// (`amd`), `larp_gpu::pipeline`; an explicit `jobs` 1 to 24, as
-/// `LARP_PIPELINE_WORKERS` is), and of those what the commit headroom
+/// (three quarters of the processors, 2 to 24, `larp_gpu::pipeline`; an
+/// explicit `jobs` 1 to 24, as `LARP_PIPELINE_WORKERS` is), and of those what the commit headroom
 /// allows (`slots`, `larp_gpu::pipeline::compile_slots`). At least one.
 fn worker_threads(
     jobs: Option<usize>,
     logical: usize,
     pipelines: bool,
-    amd: bool,
     slots: impl Fn(usize) -> usize,
 ) -> usize {
     if !pipelines {
         return jobs.unwrap_or(logical).max(1);
     }
-    let wanted = jobs.map_or_else(
-        || {
-            // AMD's compiler (`amdxc64`) crashed with more at once (larp #208).
-            let n = (logical * 3 / 4).clamp(2, 24);
-            if amd { n.min(8) } else { n }
-        },
-        |j| j.clamp(1, 24),
-    );
+    let wanted = jobs.map_or_else(|| (logical * 3 / 4).clamp(2, 24), |j| j.clamp(1, 24));
     slots(wanted).clamp(1, wanted)
 }
 
@@ -1087,7 +1070,6 @@ mod tests {
         assert_eq!(calls.load(Ordering::Relaxed), 3);
     }
 
-    #[cfg(windows)]
     #[test]
     fn offline_workers_use_the_requested_stack_without_a_device() {
         // Use a child so other tests never see a changed environment.
@@ -1178,24 +1160,18 @@ mod tests {
     #[test]
     fn workers_making_pipelines_are_bounded_by_commit_headroom() {
         // Translation alone: every logical processor, or as asked.
-        assert_eq!(worker_threads(None, 32, false, false, |_| 1), 32);
-        assert_eq!(worker_threads(Some(5), 32, false, false, |_| 1), 5);
+        assert_eq!(worker_threads(None, 32, false, |_| 1), 32);
+        assert_eq!(worker_threads(Some(5), 32, false, |_| 1), 5);
         // With pipelines: the runtime's worker count at most, then the
         // commit headroom's slots.
-        assert_eq!(worker_threads(None, 32, true, false, |n| n), 24);
-        assert_eq!(worker_threads(None, 8, true, false, |n| n), 6);
-        assert_eq!(worker_threads(None, 32, true, false, |n| n.min(3)), 3);
-        assert_eq!(worker_threads(Some(64), 32, true, false, |n| n.min(4)), 4);
+        assert_eq!(worker_threads(None, 32, true, |n| n), 24);
+        assert_eq!(worker_threads(None, 8, true, |n| n), 6);
+        assert_eq!(worker_threads(None, 32, true, |n| n.min(3)), 3);
+        assert_eq!(worker_threads(Some(64), 32, true, |n| n.min(4)), 4);
         // An explicit --jobs is held to the runtime's 24 workers at most too.
-        assert_eq!(worker_threads(Some(64), 32, true, false, |n| n), 24);
-        assert_eq!(worker_threads(Some(3), 32, true, false, |n| n), 3);
-        assert_eq!(worker_threads(Some(0), 32, true, false, |_| 0), 1);
-        assert_eq!(worker_threads(None, 1, false, false, |n| n), 1);
-        // On an AMD card, 8 at most unless --jobs asks, as a run's workers.
-        assert_eq!(worker_threads(None, 16, true, true, |n| n), 8);
-        assert_eq!(worker_threads(None, 32, true, true, |n| n), 8);
-        assert_eq!(worker_threads(None, 8, true, true, |n| n), 6);
-        assert_eq!(worker_threads(Some(12), 32, true, true, |n| n), 12);
-        assert_eq!(worker_threads(None, 32, false, true, |n| n), 32);
+        assert_eq!(worker_threads(Some(64), 32, true, |n| n), 24);
+        assert_eq!(worker_threads(Some(3), 32, true, |n| n), 3);
+        assert_eq!(worker_threads(Some(0), 32, true, |_| 0), 1);
+        assert_eq!(worker_threads(None, 1, false, |n| n), 1);
     }
 }

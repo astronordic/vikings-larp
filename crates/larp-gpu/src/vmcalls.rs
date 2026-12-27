@@ -2,13 +2,10 @@
 //! write watch, protection changes, queries, reads and writes of our own
 //! process) and the phases of a submission they are made in.
 //!
-//! Under Wine every one of these calls takes the process's one lock over
-//! its memory map, which the title's changes of mapping hold across their
-//! wineserver requests (2,400 changes a frame while the world streams, 1.9 s
-//! a frame "under way" in one run). A call that walks a handful of pages
-//! then waits a millisecond or more. What a submission costs is then the
-//! number of such calls rather than the bytes copied: in that run the process ran
-//! 1.5 s of processor time in a 3.6 s frame. These counters say how much of
+//! Every one of these calls takes the process's one lock over its memory
+//! map, which the title's changes of mapping hold (2,400 changes a frame
+//! while the world streams). What a submission costs is then the number of
+//! such calls rather than the bytes copied. These counters say how much of
 //! each phase of a submission is spent in those calls, and how many there
 //! are, so that what an engine hook would spare can be counted in calls.
 //!

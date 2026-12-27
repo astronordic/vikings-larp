@@ -96,8 +96,8 @@ fn translation_inputs() {
     pin(
         "translator",
         larp_shader::sources().iter().copied().chain([SHADER]),
-        // Re-pinned for vikings-larp 0.1.0: rr_raw.rs is a source now, and unused code is gone.
-        "3ed7067055b82629cb22de59ba1cd1b48717ef280c444f0dec5010415357c321",
+        // Re-pinned with the other digests here: the forms for AMD cards, Wine and vkd3d-proton are gone.
+        "5625a20fab1e92db0953c37928384bd7e408e0400895de9893a6269272344a16",
     );
     // Per-program rules are deliberately excluded from sources().
     let src = repo().join("crates/larp-shader/src/emit");
@@ -113,7 +113,7 @@ fn translation_inputs() {
     pin(
         "per-program rules",
         rules,
-        "70315b69754f73472583093e19ad1663aeeb317be845e7780aa40699c5c5ff29",
+        "b0053df41f1668c83d18d16a3ddd036647eee6eec7ce0b55a4b554e0ae4f8369",
     );
 }
 
@@ -142,7 +142,7 @@ fn pipeline_keys() {
                 "fn folder()",
             ),
         ],
-        "624f1f9b5d1aa3f46018a2c0fe4b87baf8524ca74120c724d0ad3a201c77b8ed",
+        "277c1a8b5caa2f6f536e512669cb5b64815d27e4d86b88fdd0aff575ebff457e",
     );
     pin(
         "pipeline keys",
@@ -169,14 +169,14 @@ fn pipeline_keys() {
             section(HOST, "fn build(", "let make = |desc:"),
             section(HOST, "fn code_bytes", "\n#[cfg(test)]"),
         ],
-        "412d0483827d4e7f17c9d43cbfcba7a5a99c2f5c1ed70e42045d2ef24fb95632",
+        "c2759f3303c932b4bf77ed6ee478d2daf035702fcf57fa84e29c44db18145dc6",
     );
     // Include the conversion both to and from sampler words, as well as
     // the ordered table and the places appended to the serialized root.
     pin(
         "static sampler encoding",
         [section(SAMPLERS, "type Words =", "\n#[cfg(test)]")],
-        "d019c26bdb03f05383adbf1c819ca7b991fb3911ad7e418189c0a1d299f21a4e",
+        "69a228f7198063a65c2a176b3d68ba37c4231910994b73e6aba6f7d73116fca3",
     );
     // Identical keys still miss if the host bucket or payload format moves.
     pin(
@@ -189,7 +189,7 @@ fn pipeline_keys() {
             ),
             section(BLOBS, "const TAG:", "fn hex_pair("),
         ],
-        "35fa0a4f8f793c58d5404e48d1cec54b3cdeed59a0ce1bb8dba89d3bf31108aa",
+        "e6dccdc31b320725926e243330640cc46927dbeeb0651e413a27c3670ce9c997",
     );
 }
 
@@ -218,6 +218,6 @@ fn replacement_inputs() {
             section(build, "fn compile(", "fn stage_replacements(").to_owned(),
             section(build, "fn replacements()", "compile_pending(jobs,").to_owned(),
         ]),
-        "41f28fc42db3c88063547f6a7bc4d20e08217ad1c6bdd6580e1d689909495928",
+        "0d02585b719191828977fa508e80d40389c247c50aceabb79df2975d216f7ef0",
     );
 }

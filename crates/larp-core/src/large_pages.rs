@@ -7,7 +7,6 @@
 //! on its normal pages, without failing startup.
 
 use std::ffi::OsStr;
-#[cfg(windows)]
 use std::sync::OnceLock;
 
 pub const ENV: &str = "LARP_LARGE_PAGES";
@@ -70,7 +69,6 @@ pub const fn classify_privilege_outcome(
 /// # Safety
 /// Pass mimalloc v3's mi_manage_os_memory. A false return must leave the
 /// entire allocation free for release, with no retained references.
-#[cfg(windows)]
 pub unsafe fn init(
     register: unsafe extern "C" fn(*mut std::ffi::c_void, usize, bool, bool, bool, i32) -> bool,
 ) -> bool {
@@ -83,7 +81,6 @@ pub unsafe fn init(
     })
 }
 
-#[cfg(windows)]
 mod win {
     use super::*;
     use std::ffi::c_void;
@@ -255,13 +252,11 @@ pub enum GuestPageFallback {
     AllocationFailed(u32),
 }
 
-#[cfg(windows)]
 fn guest_enabled() -> bool {
     static MODE: OnceLock<LargePageMode> = OnceLock::new();
     *MODE.get_or_init(|| parse_policy(GUEST_ENV, std::env::var_os(GUEST_ENV).as_deref())) != LargePageMode::Off
 }
 
-#[cfg(any(windows, test))]
 fn guest_slab_size(bytes: usize) -> Option<usize> {
     if bytes < DEFAULT_LARGE_PAGE_BYTES {
         return None;
@@ -271,7 +266,6 @@ fn guest_slab_size(bytes: usize) -> Option<usize> {
 
 /// Attempts a whole-release guest RAM slab. The caller must own the entire
 /// allocation and must never subcommit, decommit, protect, or write-watch it.
-#[cfg(windows)]
 pub fn try_guest_slab(bytes: usize) -> Result<(std::ptr::NonNull<u8>, usize), GuestPageFallback> {
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -306,7 +300,6 @@ pub fn try_guest_slab(bytes: usize) -> Result<(std::ptr::NonNull<u8>, usize), Gu
 ///
 /// # Safety
 /// The pointer must be a live base returned by [try_guest_slab] and owned by the caller.
-#[cfg(windows)]
 pub unsafe fn free_virtual_alloc_large(ptr: std::ptr::NonNull<u8>) {
     // SAFETY: the caller owns the entire live reservation.
     unsafe { win::release(ptr) };

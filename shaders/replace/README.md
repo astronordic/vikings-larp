@@ -276,8 +276,8 @@ log line.
   interface (`with_interface`) and the refused files, at the first program looked up; before it, `shader replacement refused: <why>` for each file that is
   misnamed, not a DXIL container, of another stage than its name, or carries a root signature, and for each
   declaration refused.
-- `shader replaced` per program: hash, stage, file, size, `blake3` (of the bytes used), `vkd3d_hash` (the
-  name of vkd3d-proton's dumps), `digest` kept or set, `structure_views` declared (`t<248+k>=<root
+- `shader replaced` per program: hash, stage, file, size, `blake3` (of the bytes used), `digest` kept or
+  set, `structure_views` declared (`t<248+k>=<root
   parameter>/<dword>`, `+positions(u<248+k>,u254)` for one declared with positions),
   `positions` (whether the container reads the pool), `heap_structures` (a `heap` line), and the interface with
   them.

@@ -22,10 +22,7 @@
 //!
 //! Built only with the `aftermath` feature. The library is looked for in
 //! `LARP_AFTERMATH_PATH`, else beside the program. Nothing is loaded
-//! without the switch. Not under Wine, where
-//! D3D12 is vkd3d-proton and not NVIDIA's driver: the library loads there
-//! and refuses to enable crash dumps (driver version not supported, in a
-//! bare prefix of Proton's Wine).
+//! without the switch.
 //!
 //! The driver's features asked for: resource tracking and the shaders'
 //! debug information. Not its shader error reporting, with which the card
@@ -110,18 +107,11 @@ struct Lib {
 
 static LIB: OnceLock<Lib> = OnceLock::new();
 
-/// The dumps' folder, if the switch is set and this is Windows itself.
+/// The dumps' folder, if the switch is set.
 fn folder() -> Option<&'static PathBuf> {
     static FOLDER: OnceLock<Option<PathBuf>> = OnceLock::new();
     FOLDER
-        .get_or_init(|| {
-            let folder = std::env::var_os("LARP_AFTERMATH").filter(|v| !v.is_empty())?;
-            if crate::host::on_wine() {
-                tracing::warn!("Aftermath (LARP_AFTERMATH): not under Wine; off");
-                return None;
-            }
-            Some(PathBuf::from(folder))
-        })
+        .get_or_init(|| std::env::var_os("LARP_AFTERMATH").filter(|v| !v.is_empty()).map(PathBuf::from))
         .as_ref()
 }
 

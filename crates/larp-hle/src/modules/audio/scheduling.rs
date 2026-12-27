@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::LibraryLoader::{
-    GetModuleHandleA, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentThread, GetCurrentThreadId, GetThreadPriority, SetThreadPriority,
@@ -100,12 +100,6 @@ impl AudioClass {
                 // SAFETY: all DLL and export names are NUL-terminated. The avrt
                 // reference is retained for the process lifetime.
                 unsafe {
-                    let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
-                    if !ntdll.is_null()
-                        && GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()).is_some()
-                    {
-                        return None;
-                    }
                     let name: Vec<_> = "avrt.dll".encode_utf16().chain([0]).collect();
                     let dll = LoadLibraryExW(
                         name.as_ptr(),

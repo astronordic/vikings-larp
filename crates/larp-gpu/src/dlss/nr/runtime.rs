@@ -37,9 +37,9 @@ mod vendor;
 use vendor::Card;
 
 /// Capacity-qualified PRO 5000 adapters retain the regular workstation
-/// branding and suffix checks, including the vendor and Wine gates.
-fn card(vendor: u32, wine: bool, name: &str) -> Option<Card> {
-    vendor::card(vendor, wine, name).or_else(|| {
+/// branding and suffix checks.
+fn card(name: &str) -> Option<Card> {
+    vendor::card(name).or_else(|| {
         let name = name.trim_end_matches('\0').to_ascii_uppercase();
         let mut parts: Vec<_> = name.split_ascii_whitespace().collect();
         let start = usize::from(parts.first() == Some(&"NVIDIA"));
@@ -47,7 +47,7 @@ fn card(vendor: u32, wine: bool, name: &str) -> Option<Card> {
             return None;
         }
         parts.remove(start + 3);
-        vendor::card(vendor, wine, &parts.join(" "))
+        vendor::card(&parts.join(" "))
     })
 }
 
@@ -448,12 +448,8 @@ fn ada(model: &str) -> bool {
 }
 
 // NR runs before the presenter applies a switch. Cover both sides of it.
-fn dlss_fg_count(wanted: u32, running: Option<crate::dlssfg::Generator>, active: u32) -> u32 {
-    if running == Some(crate::dlssfg::Generator::Dlss) {
-        wanted.max(active)
-    } else {
-        wanted
-    }
+fn dlss_fg_count(wanted: u32, running: bool, active: u32) -> u32 {
+    if running { wanted.max(active) } else { wanted }
 }
 
 struct Selection {
@@ -490,8 +486,8 @@ fn discover(host: &Host) -> Result<Selection, &'static str> {
     let model = String::from_utf16_lossy(&desc.Description)
         .trim_end_matches('\0')
         .to_owned();
-    let card = card(desc.VendorId, crate::host::on_wine(), &model)
-        .ok_or("Requires an eligible NVIDIA RTX GPU on native Windows")?;
+    let card = card(&model)
+        .ok_or("Requires an eligible NVIDIA RTX GPU")?;
     let ngx = crate::dlss::ngx().ok_or(NO_NGX)?;
     let exe = std::env::current_exe().map_err(|_| "Cannot locate the program folder")?;
     let program = exe.parent().ok_or("Cannot locate the program folder")?;
@@ -773,7 +769,6 @@ mod tests {
 
     #[test]
     fn direct_conflict_tracks_live_dlss_fg_and_residency_only() {
-        use crate::dlssfg::Generator::{Dlss, Fsr};
         let mut evidence = Evidence {
             model: "RTX A4500".into(),
             card: Card::Legacy,
@@ -781,12 +776,10 @@ mod tests {
             route: Route::OpenNrDirect,
         };
         for (wanted, running, active, blocked) in [
-            (0, None, 0, false), // FG off or XeSS
-            (1, None, 0, true),
-            (0, Some(Dlss), 1, true),
-            (1, Some(Fsr), 1, true),
-            (0, Some(Fsr), 1, false),
-            (0, None, 3, false), // A stale count of a stopped generator.
+            (0, false, 0, false),
+            (1, false, 0, true),
+            (0, true, 1, true),
+            (0, false, 3, false), // A stale count of a stopped generator.
         ] {
             let fg = || dlss_fg_count(wanted, running, active);
             assert_eq!(evidence.conflict(false, true, fg), blocked);
@@ -814,7 +807,7 @@ mod tests {
             "NVIDIA RTX 5000 Ada Generation",
             "NVIDIA RTX 4000 SFF Ada Generation",
         ] {
-            assert_eq!(card(0x10de, false, name).map(|_| ada(name)), Some(true), "{name}");
+            assert_eq!(card(name).map(|_| ada(name)), Some(true), "{name}");
         }
         for name in ["NVIDIA GeForce RTX 3080", "NVIDIA GeForce RTX 2080 Ti", "NVIDIA RTX A4500", "NVIDIA GeForce RTX 5090"] {
             assert!(!ada(name), "{name}");
@@ -823,7 +816,6 @@ mod tests {
 
     #[test]
     fn ada_keeps_native_2x_dlss_fg_with_open_nr_and_pauses_unlocked_3x_4x() {
-        use crate::dlssfg::Generator::Dlss;
         let mut evidence = Evidence {
             model: "NVIDIA GeForce RTX 4070 Ti".into(),
             card: Card::Legacy,
@@ -831,21 +823,21 @@ mod tests {
             route: Route::OpenNrDirect,
         };
         // Native 2x (one generated frame) runs with openNR, unlocker or not.
-        assert!(!evidence.conflict(false, true, || dlss_fg_count(1, Some(Dlss), 1)));
-        assert!(!evidence.conflict(false, false, || dlss_fg_count(3, Some(Dlss), 3)));
+        assert!(!evidence.conflict(false, true, || dlss_fg_count(1, true, 1)));
+        assert!(!evidence.conflict(false, false, || dlss_fg_count(3, true, 3)));
         // 3x/4x through the unlocker pause openNR, also while switching up.
-        assert!(evidence.conflict(false, true, || dlss_fg_count(2, Some(Dlss), 2)));
-        assert!(evidence.conflict(false, true, || dlss_fg_count(3, Some(Dlss), 1)));
-        assert!(evidence.conflict(false, true, || dlss_fg_count(1, Some(Dlss), 3)));
+        assert!(evidence.conflict(false, true, || dlss_fg_count(2, true, 2)));
+        assert!(evidence.conflict(false, true, || dlss_fg_count(3, true, 1)));
+        assert!(evidence.conflict(false, true, || dlss_fg_count(1, true, 3)));
         // LARP_NR_DIRECT_LEGACY=1 forces it at the player's risk.
         assert!(!evidence.conflict(true, true, || 3));
         // RTX 20/30 have no native DLSS FG: any unlocked count pauses.
         evidence.model = "NVIDIA GeForce RTX 3080".into();
-        assert!(evidence.conflict(false, true, || dlss_fg_count(1, Some(Dlss), 1)));
+        assert!(evidence.conflict(false, true, || dlss_fg_count(1, true, 1)));
     }
 
     #[test]
-    fn only_native_rtx_candidates_reach_the_ngx_probe() {
+    fn only_rtx_candidates_reach_the_ngx_probe() {
         for name in [
             "NVIDIA GeForce RTX 2050 Laptop GPU",
             "GeForce RTX 2080Ti",
@@ -857,10 +849,7 @@ mod tests {
             "GeForce RTX 5070 Ti",
             "NVIDIA GeForce RTX 5080\0",
         ] {
-            assert!(card(0x10de, false, name).is_some());
-            assert!(card(0x10de, true, name).is_none());
-            assert!(card(0x1002, false, name).is_none());
-            assert!(card(0x8086, false, name).is_none());
+            assert!(card(name).is_some());
         }
         for name in [
             "NVIDIA GeForce GTX 1080 Ti",
@@ -899,12 +888,12 @@ mod tests {
             "RTX PRO 4000 72GB Blackwell",
             "",
         ] {
-            assert_eq!(card(0x10de, false, name), None, "{name}");
+            assert_eq!(card(name), None, "{name}");
         }
     }
 
     #[test]
-    fn workstation_models_require_native_nvidia_and_identify_the_architecture() {
+    fn workstation_models_identify_the_architecture() {
         let legacy = [
             "RTX A400",
             "RTX A500 Laptop GPU",
@@ -945,10 +934,7 @@ mod tests {
             (&blackwell[..], Card::Blackwell),
         ] {
             for name in names {
-                assert_eq!(card(0x10de, false, name), Some(expected), "{name}");
-                assert_eq!(card(0x10de, true, name), None, "{name}");
-                assert_eq!(card(0x1002, false, name), None, "{name}");
-                assert_eq!(card(0x8086, false, name), None, "{name}");
+                assert_eq!(card(name), Some(expected), "{name}");
             }
         }
     }
@@ -1021,7 +1007,7 @@ mod tests {
                 Card::Blackwell,
             ),
         ] {
-            let adapter = card(0x10de, false, name).unwrap();
+            let adapter = card(name).unwrap();
             assert_eq!(adapter, expected, "{name}");
             assert_eq!(
                 select(adapter, false, Some(MIN_DRIVER), ready),

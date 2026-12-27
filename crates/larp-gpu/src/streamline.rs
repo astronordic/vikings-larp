@@ -693,6 +693,7 @@ pub(crate) fn support_error(result: i32) -> String {
 }
 
 fn load(device: &ID3D12Device) -> Result<Api, String> {
+    use std::path::{Path, PathBuf};
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
     let dir = folder().ok_or("no folder for its files")?;
     let interposer = dir.join("sl.interposer.dll");
@@ -700,20 +701,17 @@ fn load(device: &ID3D12Device) -> Result<Api, String> {
         return Err(format!("no {}", interposer.display()));
     }
     verify_signature(&interposer)?;
-    if !crate::host::on_wine() {
-        use std::path::{Path, PathBuf};
-        let cache = crate::dlss::registry_text(
-            r"SOFTWARE\NVIDIA Corporation\Global\NGXCore",
-            "OTACachePath",
-        )
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("NVIDIA/NGX/models"))
-        });
-        if let Some(cache) = cache {
-            check_ngx_path(&cache, Path::canonicalize)?;
-        }
+    let cache = crate::dlss::registry_text(
+        r"SOFTWARE\NVIDIA Corporation\Global\NGXCore",
+        "OTACachePath",
+    )
+    .filter(|path| !path.is_empty())
+    .map(PathBuf::from)
+    .or_else(|| {
+        std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("NVIDIA/NGX/models"))
+    });
+    if let Some(cache) = cache {
+        check_ngx_path(&cache, Path::canonicalize)?;
     }
     let path = wide(interposer.as_os_str());
     // SAFETY: a terminated full path to a signed library.

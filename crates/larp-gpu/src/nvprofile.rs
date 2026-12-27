@@ -45,8 +45,7 @@
 //!
 //! Not known: whether a write takes effect in the process that made it
 //! (the driver may have read the profile already), so the line of a write
-//! says that the next start has it for certain. Nothing is done under Wine,
-//! whose driver has no such database, nor where the driver is not NVIDIA's.
+//! says that the next start has it for certain.
 
 use std::ffi::{OsString, c_void};
 use std::path::{Component, Path, PathBuf, Prefix};
@@ -632,7 +631,7 @@ fn write(api: &Api) -> Result<Done, Refused> {
 
 /// What [`ensure`] found or did.
 pub enum Outcome {
-    /// No NVAPI driver settings here (Wine, another card's driver): why.
+    /// No NVAPI driver settings here (NVAPI did not load): why.
     NotHere(String),
     /// The bit was in the profile already: the setting's value.
     Set(u32),
@@ -650,9 +649,6 @@ pub fn ensure() -> Outcome {
     // of the driver's settings database (hodenbaer #1496, 15fe5a33).
     if cfg!(test) {
         return Outcome::NotHere("driver profile changes disabled in GPU tests".to_owned());
-    }
-    if crate::host::on_wine() {
-        return Outcome::NotHere("under Wine, whose driver has no settings database".to_owned());
     }
     let api = match load() {
         Ok(api) => api,

@@ -692,7 +692,6 @@ fn imdct_half_inner(
     let input = &input[..n];
     let out = &mut out[..n];
     let im = &mut im[..m];
-    #[cfg(target_arch = "x86_64")]
     if _kernels.uses_avx2_fma() && matches!(n, 128 | 256 | 512) {
         // SAFETY: select checked the CPU features. The three cached plans
         // cover exactly m points, and n is divisible by eight.
@@ -911,18 +910,14 @@ fn butterfly_block(
 /// `select` can construct the accelerated variant, including in tests.
 mod kernels {
     use super::{OnceLock, Rotations};
-    #[cfg(target_arch = "x86_64")]
     use std::arch::x86_64::*;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(super) struct Kernels {
-        #[cfg(target_arch = "x86_64")]
         avx2_fma: bool,
-        #[cfg(target_arch = "x86_64")]
         pcm: Pcm,
     }
 
-    #[cfg(target_arch = "x86_64")]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Pcm {
         Scalar,
@@ -937,7 +932,6 @@ mod kernels {
         }
 
         pub(super) fn select(_setting: Option<&str>) -> Self {
-            #[cfg(target_arch = "x86_64")]
             let pcm = if _setting.map(str::trim) == Some("0") {
                 Pcm::Scalar
             } else if is_x86_feature_detected!("avx2") {
@@ -946,19 +940,16 @@ mod kernels {
                 Pcm::Sse2 // Baseline on x86-64.
             };
             Self {
-                #[cfg(target_arch = "x86_64")]
                 avx2_fma: pcm == Pcm::Avx2 && is_x86_feature_detected!("fma"),
-                #[cfg(target_arch = "x86_64")]
                 pcm,
             }
         }
 
-        #[cfg(target_arch = "x86_64")]
         pub(super) fn uses_avx2_fma(self) -> bool {
             self.avx2_fma
         }
 
-        #[cfg(all(test, target_arch = "x86_64"))]
+        #[cfg(test)]
         pub(super) fn sse2() -> Self {
             Self {
                 avx2_fma: false,
@@ -970,15 +961,12 @@ mod kernels {
             let channels = if right.is_some() { 2 } else { 1 };
             assert_eq!(out.len(), left.len() * channels);
             assert!(right.is_none_or(|r| r.len() == left.len()));
-            #[cfg(target_arch = "x86_64")]
             let done = match self.pcm {
                 Pcm::Scalar => 0,
                 Pcm::Sse2 => pcm_blocks(left, right, out, pack_sse2),
                 // SAFETY: select checked AVX2, which needs no FMA here.
                 Pcm::Avx2 => unsafe { pcm_avx2(left, right, out) },
             };
-            #[cfg(not(target_arch = "x86_64"))]
-            let done = 0;
             for (i, dst) in out.chunks_exact_mut(channels).enumerate().skip(done) {
                 dst[0] = super::to_i16(left[i]);
                 if let Some(r) = right {
@@ -988,7 +976,6 @@ mod kernels {
         }
 
         pub(super) fn window_overlap(self, block: &mut [f32], window: &[f32]) {
-            #[cfg(target_arch = "x86_64")]
             if self.avx2_fma {
                 // SAFETY: same feature check as for the FFT.
                 return unsafe { window_avx2(block, window) };
@@ -999,7 +986,6 @@ mod kernels {
 
     // Pack eight samples at a time. Interleave only after packing so stereo
     // lanes stay in frame order even across AVX2's 128-bit lane boundary.
-    #[cfg(target_arch = "x86_64")]
     #[inline(always)]
     fn pcm_blocks(
         left: &[f32],
@@ -1034,7 +1020,6 @@ mod kernels {
     // zero. Clamp at 32768, then let signed packing saturate positive 32768.
     // Compare the exact remainder instead of adding 0.5, which would round
     // the float immediately below 0.5 up to 1. Restore the sign last.
-    #[cfg(target_arch = "x86_64")]
     #[inline(always)]
     fn pack_sse2(src: &[f32; 8]) -> __m128i {
         // SAFETY: SSE2 is baseline and both loads fit in the eight floats.
@@ -1057,7 +1042,6 @@ mod kernels {
         }
     }
 
-    #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx2")]
     unsafe fn pcm_avx2(left: &[f32], right: Option<&[f32]>, out: &mut [i16]) -> usize {
         pcm_blocks(left, right, out, |src| {
@@ -1085,7 +1069,6 @@ mod kernels {
     // Adapted from larp-more-better v0.6.3, GPL-3.0-or-later.
     // Keep the scalar f64 twiddles and separate rounding of products and
     // sums. Narrow only at the original conversion to f32 before scaling.
-    #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx2,fma")]
     pub(super) unsafe fn imdct_avx2(
         plan: &Rotations,
@@ -1194,7 +1177,6 @@ mod kernels {
         }
     }
 
-    #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx2,fma")]
     unsafe fn window_avx2(block: &mut [f32], window: &[f32]) {
         let half = block.len() / 2;
@@ -2099,13 +2081,10 @@ mod tests {
         let auto = Kernels::select(None);
         assert_eq!(auto, Kernels::select(Some("1")));
         assert_eq!(scalar, Kernels::select(Some(" 0 ")));
-        #[cfg(target_arch = "x86_64")]
         assert_eq!(
             auto.uses_avx2_fma(),
             is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma")
         );
-        #[cfg(not(target_arch = "x86_64"))]
-        assert_eq!(auto, scalar);
         assert_eq!(
             Kernels::configured(),
             Kernels::select(std::env::var("LARP_XMA_SIMD").ok().as_deref())
@@ -2785,7 +2764,6 @@ mod tests {
         let reversed: Vec<_> = values.iter().rev().copied().collect();
         for kernel in [
             Kernels::select(None),
-            #[cfg(target_arch = "x86_64")]
             Kernels::sse2(),
         ] {
             for n in (0..=33).chain([values.len()]) {

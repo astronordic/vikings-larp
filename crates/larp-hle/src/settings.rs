@@ -88,10 +88,7 @@ impl Opt {
                 When::Start("no hook of the condition of the settings manager's update")
             }
             When::Reset if matches!(self.def.target, Target::Upscaler | Target::UpscalerScale) && !larp_gpu::dlss::live() => {
-                When::Start("none of DLSS, FSR and XeSS is there, or no hook of the title's frame reset")
-            }
-            w @ (When::Now | When::Reset) if matches!(self.def.target, Target::FrameGenerator | Target::FrameGeneration) => {
-                xess_when(self.def.target, self.wanted.map(|i| self.def.choices[i].value), Xess::now()).unwrap_or(w)
+                When::Start("DLSS is not there, or no hook of the title's frame reset")
             }
             w => w,
         }
@@ -149,69 +146,6 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 /// hook reads while none does.
 static QUEUED: AtomicBool = AtomicBool::new(false);
 
-/// `frame_generator`'s value for Intel XeSS (`larp_gpu::xefg`).
-const XESS: f64 = 3.0;
-
-/// The generator this run gave the layer is XeSS ([`ours`]).
-static RUNNING_XESS: AtomicBool = AtomicBool::new(false);
-/// The frames generated to each of the title's this run gave the layer ([`ours`]).
-static RUNNING_FG: AtomicU32 = AtomicU32::new(0);
-
-const XESS_AT_START: &str =
-    "XeSS frame generation runs Intel's own swap chain, made only when the game starts: restart to switch";
-const XESS_COUNT_AT_START: &str =
-    "XeSS frame generation was chosen and is not running in this session: it starts with the game";
-
-/// How XeSS frame generation stands in this run, for when its options take effect.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Xess {
-    /// The generator this run gave the layer is XeSS.
-    running: bool,
-    /// Intel's swap chain presents in this run.
-    presents: bool,
-    /// Nothing of this run takes a XeSS frame generation choice: no Intel swap chain, no FSR standing in.
-    startup_only: bool,
-}
-
-impl Xess {
-    fn now() -> Xess {
-        Xess {
-            running: RUNNING_XESS.load(Ordering::Relaxed),
-            presents: larp_gpu::xefg::presents(),
-            startup_only: larp_gpu::xefg::startup_only(),
-        }
-    }
-}
-
-/// When a frame generation choice takes effect where XeSS is in play (`None`: as the option says). Intel's swap
-/// chain comes or goes only with a start: a generator picked into or out of XeSS waits for the next start, and so
-/// does a multiplier for a XeSS that is not running. Taking XeSS at once instead would turn DLSS or FSR frame
-/// generation off with nothing in its place (the F10 report: "XeSS 2x" picked, 1x shown).
-fn xess_when(target: Target, wanted: Option<f64>, xess: Xess) -> Option<When> {
-    match target {
-        Target::FrameGenerator if xess.presents || wanted == Some(XESS) => Some(When::Start(XESS_AT_START)),
-        Target::FrameGeneration if xess.running && xess.startup_only => Some(When::Start(XESS_COUNT_AT_START)),
-        _ => None,
-    }
-}
-
-/// F10's line for frame generation: XeSS's where it is in play, else the layer's own generators'.
-fn frame_generation_status() -> String {
-    let xess = larp_gpu::xefg::menu_status(RUNNING_XESS.load(Ordering::Relaxed), RUNNING_FG.load(Ordering::Relaxed));
-    join_status(xess, larp_gpu::xefg::fell_back(), larp_gpu::dlssfg::status)
-}
-
-fn join_status(xess: Option<String>, fell_back: bool, layer: impl FnOnce() -> String) -> String {
-    match xess {
-        Some(xess) if fell_back => {
-            let layer = layer();
-            if layer.is_empty() { xess } else { format!("{xess} {layer}") }
-        }
-        Some(xess) => xess,
-        None => layer(),
-    }
-}
-
 // Whole degrees, with zero reserved for the game's own camera. The camera
 // reads this on its hot path, including during an uncommitted F10 preview.
 static FIRST_PERSON_FOV: AtomicU8 = AtomicU8::new(0);
@@ -244,10 +178,19 @@ fn state() -> std::sync::MutexGuard<'static, Option<State>> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Options older versions wrote to the file: passed over without a warning.
+const REMOVED_KEYS: [&str; 1] = ["frame_generator"];
+
+/// FSR and XeSS, which older versions had as upscalers, by name or number:
+/// read as the default.
+fn is_removed_upscaler(value: &str) -> bool {
+    ["fsr", "xess", "2", "3"].iter().any(|v| value.eq_ignore_ascii_case(v))
+}
+
 /// The choice of `s` whose text is `value` (any case) or whose number it
 /// is; `Some(None)` for `default`, `None` if it is neither.
 fn parse(s: &Setting, value: &str) -> Option<Pick> {
-    if s.is_default_value(value) {
+    if s.is_default_value(value) || (s.target == Target::Upscaler && is_removed_upscaler(value)) {
         return Some(None);
     }
     if let Some(i) = s
@@ -316,12 +259,10 @@ fn env_value(s: &Setting, text: &str) -> Option<f64> {
         // One of the option's own values, by its text, or its number; off
         // also leaves the title's upscaler unhooked
         // (`larp_gpu::dlss::wanted`).
-        // `LARP_FRAME_GENERATOR`: 1 DLSS, 2 FSR, 3 XeSS (as `settings.ini` numbers them).
-        Target::Upscaler | Target::FrameGenerator => match text.trim() {
-            "0" if s.target == Target::Upscaler => Some(0.0),
+        Target::Upscaler => match text.trim() {
+            "0" => Some(0.0),
             "1" => Some(1.0),
-            "2" => Some(2.0),
-            "3" => Some(3.0),
+            t if is_removed_upscaler(t) => Some(f64::from(larp_gpu::dlss::DLSS)),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
         // A strength from 0 to 1, or off.
@@ -416,11 +357,7 @@ fn ours(target: Target, value: Option<f64>) {
         )),
         Target::FrameWarpReach => larp_gpu::framewarp::set_reach(value.map(|v| v as f32)),
         Target::FrameGeneration => {
-            let generated = value.unwrap_or(0.0) as u32;
-            RUNNING_FG.store(generated, Ordering::Relaxed);
-            larp_gpu::dlssfg::ask(generated);
-            // Live while Intel's swap chain presents: pause, resume or another multiplier.
-            larp_gpu::xefg::ask(generated);
+            larp_gpu::dlssfg::ask(value.unwrap_or(0.0) as u32);
         }
         Target::Upscaler => larp_gpu::dlss::ask_upscaler(value.map(|v| v as u32)),
         Target::UpscalerScale => larp_gpu::dlss::ask_scale(value),
@@ -431,10 +368,6 @@ fn ours(target: Target, value: Option<f64>) {
         Target::BeerRr => larp_gpu::rrraw::ask_beer(value == Some(1.0)),
         Target::NeuralRendering => larp_gpu::dlss::nr::ask(value.map(|v| v != 0.0)),
         Target::NeuralRenderingScale => larp_gpu::dlss::nr::ask_scale(value),
-        Target::FrameGenerator => {
-            RUNNING_XESS.store(value == Some(XESS), Ordering::Relaxed);
-            larp_gpu::dlssfg::ask_generator(value.map(|v| v as u32));
-        }
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
         Target::FirstPersonFov => FIRST_PERSON_FOV.store(value.unwrap_or(0.0) as u8, Ordering::Relaxed),
@@ -487,7 +420,7 @@ fn ours_status(def: &Setting) -> String {
         Target::RainFix => String::new(),
         Target::Reflex => larp_gpu::reflex::status(),
         Target::FrameWarp | Target::FrameWarpReach => larp_gpu::framewarp::status(),
-        Target::FrameGeneration | Target::FrameGenerator => frame_generation_status(),
+        Target::FrameGeneration => larp_gpu::dlssfg::status(),
         Target::Upscaler | Target::UpscalerScale => larp_gpu::dlss::status(),
         Target::Sharpening | Target::Sharpener => larp_gpu::sharpen::status(),
         Target::RayReconstruction => larp_gpu::rr::status(),
@@ -663,6 +596,9 @@ fn options(path: &Path, file: &file::File) -> Vec<Opt> {
         );
     }
     for e in file.entries() {
+        if REMOVED_KEYS.contains(&e.key) {
+            continue;
+        }
         let Some(o) = opts.iter_mut().find(|o| o.def.key == e.key) else {
             tracing::warn!(
                 "settings: {} line {}: unknown key `{}`, ignored",
@@ -978,7 +914,6 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
             | Target::FrameGeneration
-            | Target::FrameGenerator
             | Target::TextureDetail
             | Target::FirstPerson
             | Target::FirstPersonFov
@@ -1024,7 +959,6 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
             | Target::FrameGeneration
-            | Target::FrameGenerator
             | Target::TextureDetail
             | Target::FirstPerson
             | Target::FirstPersonFov
@@ -2508,80 +2442,36 @@ mod tests {
         }
     }
 
-    fn frame_generator() -> &'static Setting {
-        SETTINGS.iter().find(|d| d.target == Target::FrameGenerator).unwrap()
-    }
-
     #[test]
-    fn xess_is_the_third_frame_generator_by_name_and_number() {
-        let def = frame_generator();
-        assert_eq!(def.choices.iter().find(|c| c.text == "xess").map(|c| c.value), Some(XESS));
-        assert_eq!(parse(def, "xess"), parse(def, "3"));
-        for (text, value) in [("1", Some(1.0)), ("2", Some(2.0)), ("3", Some(XESS)), (" 3 ", Some(XESS)),
-            ("dlss", Some(1.0)), ("FSR", Some(2.0)), ("XeSS", Some(XESS)), ("0", None), ("4", None), ("intel", None)]
-        {
-            assert_eq!(env_value(def, text), value, "LARP_FRAME_GENERATOR={text}");
-        }
+    fn upscalers_that_are_gone_load_as_the_default() {
         let upscaler = SETTINGS.iter().find(|d| d.target == Target::Upscaler).unwrap();
-        assert_eq!(env_value(upscaler, "0"), Some(0.0));
-        assert_eq!(env_value(upscaler, "3"), Some(3.0));
-    }
-
-    #[test]
-    fn xess_frame_generation_is_never_taken_live_where_it_cannot_run() {
-        let (fg, count, other) = (Target::FrameGenerator, Target::FrameGeneration, Target::Reflex);
-        let start = Some(When::Start(XESS_AT_START));
-        let count_start = Some(When::Start(XESS_COUNT_AT_START));
-        let idle = Xess { running: false, presents: false, startup_only: true };
-        // DLSS running, XeSS picked in F10: saved for the next start; DLSS keeps generating meanwhile.
-        assert_eq!(xess_when(fg, Some(XESS), idle), start);
-        // Between DLSS and FSR: at once, as before.
-        assert_eq!(xess_when(fg, Some(1.0), idle), None);
-        assert_eq!(xess_when(fg, Some(2.0), idle), None);
-        assert_eq!(xess_when(fg, None, idle), None);
-        assert_eq!(xess_when(count, Some(1.0), idle), None);
-        // Intel's swap chain presents: the generator waits for a start, the multiplier is live.
-        let presents = Xess { running: true, presents: true, startup_only: false };
-        for wanted in [Some(1.0), Some(2.0), Some(XESS), None] {
-            assert_eq!(xess_when(fg, wanted, presents), start);
+        for old in ["fsr", "FSR", "xess", "XeSS", "2", "3"] {
+            assert_eq!(parse(upscaler, old), Some(None), "upscaler = {old}");
+            assert_eq!(env_value(upscaler, old), Some(1.0), "LARP_UPSCALER={old}");
         }
-        assert_eq!(xess_when(count, Some(2.0), presents), None);
-        // XeSS chosen and not running (failed, or frame generation off at launch): a multiplier waits too ...
-        let failed = Xess { running: true, presents: false, startup_only: true };
-        assert_eq!(xess_when(count, Some(1.0), failed), count_start);
-        assert_eq!(xess_when(fg, Some(2.0), failed), None);
-        // ... unless FSR stands in for it.
-        let fell_back = Xess { running: true, presents: false, startup_only: false };
-        assert_eq!(xess_when(count, Some(1.0), fell_back), None);
-        assert_eq!(xess_when(other, Some(XESS), presents), None);
-    }
-
-    #[test]
-    fn picking_xess_in_f10_says_next_start_and_leaves_the_running_generator() {
-        let def = frame_generator();
-        let xess = def.choices.iter().position(|c| c.value == XESS).unwrap();
-        let dlss = def.choices.iter().position(|c| c.value == 1.0).unwrap();
-        // No Intel swap chain in tests: as a run that started with DLSS.
-        assert!(!larp_gpu::xefg::presents());
-        let opt = Opt { def, wanted: Some(xess), running: Some(dlss), queued: None, title: None, env: None };
-        for live in [false, true] {
-            assert_eq!(opt.when(live), When::Start(XESS_AT_START));
+        assert_eq!(parse(upscaler, "dlss"), Some(Some(1)));
+        assert_eq!(parse(upscaler, "off"), Some(Some(0)));
+        assert_eq!(parse(upscaler, "4"), None);
+        for (text, value) in [("0", Some(0.0)), ("off", Some(0.0)), (" 1 ", Some(1.0)), ("DLSS", Some(1.0)), ("4", None)] {
+            assert_eq!(env_value(upscaler, text), value, "LARP_UPSCALER={text}");
         }
-        let opt = Opt { wanted: Some(dlss), ..opt };
-        assert_eq!(opt.when(true), When::Now);
     }
 
     #[test]
-    fn xess_status_comes_first_and_fsr_standing_in_says_both() {
-        let layer = || "FSR generates 1 to each frame (2x).".to_owned();
-        assert_eq!(join_status(None, false, layer), layer());
-        assert_eq!(join_status(Some("Restart required: x.".into()), false, layer), "Restart required: x.");
-        assert_eq!(
-            join_status(Some("Restart required: x.".into()), true, layer),
-            "Restart required: x. FSR generates 1 to each frame (2x)."
-        );
-        assert_eq!(join_status(Some("Restart required: x.".into()), true, String::new), "Restart required: x.");
-        assert_eq!(join_status(None, true, String::new), "");
+    fn a_file_with_the_removed_generator_and_upscalers_keeps_the_rest() {
+        for (upscaler, generator) in [("fsr", "fsr"), ("xess", "xess"), ("dlss", "dlss")] {
+            let text = format!(
+                "[picture]\nupscaler = {upscaler}\nframe_generation = 2x\nframe_generator = {generator}\nreflex = boost\n"
+            );
+            let file = file::File::parse(&text);
+            assert_eq!(file.strays().count(), 0);
+            let opts = options(Path::new("settings.ini"), &file);
+            let wanted = |key: &str| opts.iter().find(|o| o.def.key == key).unwrap().wanted;
+            assert_eq!(wanted("upscaler"), (upscaler == "dlss").then_some(1));
+            assert_eq!(wanted("frame_generation"), Some(1));
+            assert_eq!(wanted("reflex"), Some(2));
+            assert!(opts.iter().all(|o| o.def.key != "frame_generator"));
+        }
     }
 
     #[test]
@@ -2723,7 +2613,6 @@ mod tests {
 
         let actual = "\u{feff}[picture]\r\n; keep this\r\nhdr = on\r\nfirst_person_fov = 80\r\n";
         fs::write(&path, actual).unwrap();
-        #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
             let lock = fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();

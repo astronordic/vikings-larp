@@ -726,7 +726,6 @@ pub(crate) unsafe fn zero_slice(data: *mut u8, len: usize) {
     // SAFETY: by the contract. The fence flushes the write-combined mapping.
     unsafe {
         std::ptr::write_bytes(data, 0, len);
-        #[cfg(target_arch = "x86_64")]
         std::arch::x86_64::_mm_sfence();
     }
 }
@@ -994,7 +993,6 @@ mod tests {
         unsafe {
             first.buffer.Map(0, None, Some(&mut data)).expect("GPU_UPLOAD mapping");
             std::ptr::write_bytes(data.cast::<u8>().add(first.lease.offset as usize), 0xAF, ALIGN as usize);
-            #[cfg(target_arch = "x86_64")]
             std::arch::x86_64::_mm_sfence();
             first.buffer.Unmap(0, None);
         }

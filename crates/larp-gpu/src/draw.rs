@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use larp_shader::{ResourceType, RootType, UsedResource};
 
 use crate::askwhy::{Ask, Who};
-use crate::descriptor::host::{HeldView, HeldViewKind, Mirrored};
+use crate::descriptor::host::{HeldView, HeldViewKind};
 use crate::descriptor::{DecodedRecord, View};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY;
@@ -30,7 +30,7 @@ use crate::pipeline::known::Is;
 use crate::shadow::{Shadow, UploadUnavailable};
 use std::sync::Arc;
 use crate::tablefill::Described;
-use picks::{Picked, Picks, ResolvedSlot};
+use picks::{Picked, Picks};
 
 mod picks;
 mod water;
@@ -3939,7 +3939,6 @@ const STAGED_MEMO_LEN: usize = 512;
 
 /// How many entries ahead of its walk a table build hints
 /// ([`StagedMemo::prefetch`]).
-#[cfg(target_arch = "x86_64")]
 const PREFETCH_AHEAD: usize = 3;
 
 #[repr(C)]
@@ -4384,7 +4383,6 @@ impl StagedMemo {
     }
 
     /// Whether [`Self::repeat`] can answer for `r` from the memo alone.
-    #[cfg(target_arch = "x86_64")]
     #[inline]
     fn holds(&self, r: &crate::descriptor::Record) -> bool {
         let key = Self::key(r);
@@ -4398,7 +4396,6 @@ impl StagedMemo {
     /// not read the table for it.
     ///
     /// Adapted from Vodka Continued d1bcdd2e (skuzadev, GPL-3.0-or-later).
-    #[cfg(target_arch = "x86_64")]
     #[inline]
     fn prefetch(&self, words: [u64; 4]) {
         if let Some(DecodedRecord::Staged(r)) = crate::descriptor::record_from_words(words)
@@ -5680,7 +5677,6 @@ impl HeapPassPool {
     }
 
     fn worker_loop(&self, worker_id: usize) {
-        #[cfg(windows)]
         {
             use windows_sys::Win32::System::Threading::{
                 GetCurrentThread, SetThreadInformation, SetThreadPriority, ThreadPowerThrottling,
@@ -5898,13 +5894,10 @@ fn resolve_heap_slot(
     host: &crate::descriptor::host::HostHeap,
     index: u32,
     handle: Option<u64>,
-    mirrored: Mirrored,
+    view: Option<View>,
     watched: Option<crate::descriptor::host::WatchedBufferCopy>,
-) -> ResolvedSlot<crate::shadow::Shadow> {
-    let Mirrored::Resolved(view) = mirrored else {
-        return ResolvedSlot::Held;
-    };
-    let now = match (&view, handle) {
+) -> Option<Picked<crate::shadow::Shadow>> {
+    match (&view, handle) {
         (Some(view), Some(handle)) => {
             // The copy the slot shows (`buffer_copy`), not the one
             // the view's range alone would find.
@@ -5924,8 +5917,7 @@ fn resolve_heap_slot(
             })
         }
         _ => None,
-    };
-    ResolvedSlot::Resolved(now)
+    }
 }
 
 /// What a [`State::heap_buffers_pass`] makes ready.
@@ -6274,10 +6266,8 @@ impl Had {
 /// and root parameter, as the binds sent them under the root signature set
 /// there ([`State::host_roots`]): a bind sends an argument only if it is
 /// another than the list has. A list keeps its root arguments from draw to
-/// draw while the root signature stays, and vkd3d-proton does not compare
-/// them: every set marks its parameter dirty, and the next draw sends the
-/// driver what is dirty (the constants, the tables' offsets, the root
-/// descriptors), equal or not.
+/// draw while the root signature stays, and a set of an equal one is still
+/// work for the driver.
 ///
 /// Known from the root signature's set on ([`Sent::begin`]). Whatever else
 /// sets root arguments on the list, a pass of the layer's, sets its own
@@ -9735,10 +9725,10 @@ impl State {
                     let handle = heap_geom.and_then(|(start, step, end)| {
                         start.checked_add(u64::from(index).checked_mul(step)?).filter(|&h| h < end)
                     });
-                    let (mirrored, watched) = handle.map_or((Mirrored::Resolved(None), None), |h| {
+                    let (view, watched) = handle.map_or((None, None), |h| {
                         host.mirror_for_heap_pass_watched(index, h)
                     });
-                    resolve_heap_slot(host, index, handle, mirrored, watched)
+                    resolve_heap_slot(host, index, handle, view, watched)
                 },
             );
             drop(part);
@@ -9760,12 +9750,11 @@ impl State {
                 });
             } else {
                 for (&index, slot) in parallel_slots.iter().zip(out.iter_mut()) {
-                    if let ResolvedSlot::Resolved(now) = std::mem::take(slot) {
-                        if fast {
-                            picks.update(index, now);
-                        } else {
-                            picks.replace_always(index, now);
-                        }
+                    let now = std::mem::take(slot);
+                    if fast {
+                        picks.update(index, now);
+                    } else {
+                        picks.replace_always(index, now);
                     }
                 }
             }
@@ -9784,94 +9773,90 @@ impl State {
                 let swept = (n >= named)
                     .then(|| (host.buffer_changed(index), crate::descriptor::stage::seq(), crate::descriptor::ended_count()));
                 let handle = heap.handle(index);
-                let (mirrored, watched) = handle.map_or((Mirrored::Resolved(None), None), |handle| {
+                let (view, watched) = handle.map_or((None, None), |handle| {
                     host.mirror_for_heap_pass_watched(index, handle)
                 });
-                // A held descriptor still reads its old span: it is left as it
-                // is until the drain publishes the slot's removal.
-                if let Mirrored::Resolved(view) = mirrored {
-                    let now = match (&view, handle) {
-                        (Some(view), Some(handle)) => {
-                            // Every `HEAP_DEVICE_CHECK` views while the device
-                            // lives (a cheap query, but not free at 80,000 views).
-                            if alive
-                                && n % HEAP_DEVICE_CHECK == HEAP_DEVICE_CHECK - 1
-                                && let Some(why) = crate::descriptor::host::device_removed()
-                            {
-                                alive = false;
-                                GONE.store(true, Ordering::Relaxed);
-                                let last: Vec<String> = slots[n + 1 - HEAP_DEVICE_CHECK..=n]
-                                    .iter()
-                                    .filter_map(|&i| crate::descriptor::view(heap.handle(i)?).map(|v| format!("{i}: {v:?}")))
-                                    .map(|s| s.chars().take(200).collect())
-                                    .collect();
-                                tracing::error!(why, slot = index, "host device: removed while buffer views of the heap were made; one of: {last:#?}");
-                                crate::host::log_removal_context();
-                            }
-                            // The copy the slot shows (`buffer_copy`), not the one
-                            // the view's range alone would find.
-                            watched
-                                .or_else(|| crate::descriptor::host::buffer_copy_watched(view).ok().flatten())
-                                .map(|(found, watch)| {
-                                let copy = found.map(|(shadow, address, len)| {
-                                    #[cfg(feature = "diagnostics")]
-                                    if host.shows(index, &shadow.buffer) == Some(false) {
-                                        HEAP_VIEWS_ELSEWHERE.fetch_add(1, Ordering::Relaxed);
-                                    }
-                                    (shadow.shared(), address, address + len)
-                                });
-                                Picked { copy, watch, entry: crate::descriptor::entry_at(handle) }
-                            })
+                let now = match (&view, handle) {
+                    (Some(view), Some(handle)) => {
+                        // Every `HEAP_DEVICE_CHECK` views while the device
+                        // lives (a cheap query, but not free at 80,000 views).
+                        if alive
+                            && n % HEAP_DEVICE_CHECK == HEAP_DEVICE_CHECK - 1
+                            && let Some(why) = crate::descriptor::host::device_removed()
+                        {
+                            alive = false;
+                            GONE.store(true, Ordering::Relaxed);
+                            let last: Vec<String> = slots[n + 1 - HEAP_DEVICE_CHECK..=n]
+                                .iter()
+                                .filter_map(|&i| crate::descriptor::view(heap.handle(i)?).map(|v| format!("{i}: {v:?}")))
+                                .map(|s| s.chars().take(200).collect())
+                                .collect();
+                            tracing::error!(why, slot = index, "host device: removed while buffer views of the heap were made; one of: {last:#?}");
+                            crate::host::log_removal_context();
                         }
-                        _ => None,
-                    };
-                    #[cfg(feature = "diagnostics")]
-                    if let Some((written, seq_then, ended_then)) = swept
-                        && let before = picks.get(index)
-                        && let before = before.as_ref()
-                        && let Some(what) = Picks::unheard(before, view.is_some(), now.as_ref())
-                        && !written
-                    {
-                        // Named since the pass began, for the next pass: by a
-                        // change of the copies of its memory, or by a release that
-                        // ended its view. (A log that lost some counts as naming.)
-                        let watches = [before.map(|p| p.watch), now.as_ref().map(|p| p.watch)];
-                        let changed = crate::descriptor::stage::changes_in(seq, seq_then).is_none_or(|told| {
-                            let told = joined(told);
-                            watches.iter().flatten().any(|watch| meets(&told, *watch))
-                        });
-                        let released = crate::descriptor::ended_in(ended, ended_then)
-                            .is_none_or(|gone| before.and_then(|p| p.entry).is_some_and(|entry| gone.contains(&entry)));
-                        if !changed && !released {
-                            HEAP_SWEEP_FOUND[what].fetch_add(1, Ordering::Relaxed);
-                            static SAID: AtomicU64 = AtomicU64::new(0);
-                            if SAID.fetch_add(1, Ordering::Relaxed) < 32 {
-                                const WHAT: [&str; 5] = [
-                                    "its view had ended",
-                                    "its memory has no copy any more",
-                                    "its memory has a copy where it had none",
-                                    "its memory has another copy",
-                                    "its view reads another range of the same copy",
-                                ];
-                                let text: String =
-                                    view.as_ref().map(|v| format!("{v:?}")).unwrap_or_default().chars().take(200).collect();
-                                tracing::warn!(
-                                    slot = index,
-                                    found = WHAT[what],
-                                    watched = ?before.map(|p| format!("{:#x}..{:#x}", p.watch.0, p.watch.1)),
-                                    entry = ?before.and_then(|p| p.entry),
-                                    view = %text,
-                                    "buffer views picked by index: the sweep found a slot changed that no event had named (the \
-                                     first 32 are said)"
-                                );
-                            }
+                        // The copy the slot shows (`buffer_copy`), not the one
+                        // the view's range alone would find.
+                        watched
+                            .or_else(|| crate::descriptor::host::buffer_copy_watched(view).ok().flatten())
+                            .map(|(found, watch)| {
+                            let copy = found.map(|(shadow, address, len)| {
+                                #[cfg(feature = "diagnostics")]
+                                if host.shows(index, &shadow.buffer) == Some(false) {
+                                    HEAP_VIEWS_ELSEWHERE.fetch_add(1, Ordering::Relaxed);
+                                }
+                                (shadow.shared(), address, address + len)
+                            });
+                            Picked { copy, watch, entry: crate::descriptor::entry_at(handle) }
+                        })
+                    }
+                    _ => None,
+                };
+                #[cfg(feature = "diagnostics")]
+                if let Some((written, seq_then, ended_then)) = swept
+                    && let before = picks.get(index)
+                    && let before = before.as_ref()
+                    && let Some(what) = Picks::unheard(before, view.is_some(), now.as_ref())
+                    && !written
+                {
+                    // Named since the pass began, for the next pass: by a
+                    // change of the copies of its memory, or by a release that
+                    // ended its view. (A log that lost some counts as naming.)
+                    let watches = [before.map(|p| p.watch), now.as_ref().map(|p| p.watch)];
+                    let changed = crate::descriptor::stage::changes_in(seq, seq_then).is_none_or(|told| {
+                        let told = joined(told);
+                        watches.iter().flatten().any(|watch| meets(&told, *watch))
+                    });
+                    let released = crate::descriptor::ended_in(ended, ended_then)
+                        .is_none_or(|gone| before.and_then(|p| p.entry).is_some_and(|entry| gone.contains(&entry)));
+                    if !changed && !released {
+                        HEAP_SWEEP_FOUND[what].fetch_add(1, Ordering::Relaxed);
+                        static SAID: AtomicU64 = AtomicU64::new(0);
+                        if SAID.fetch_add(1, Ordering::Relaxed) < 32 {
+                            const WHAT: [&str; 5] = [
+                                "its view had ended",
+                                "its memory has no copy any more",
+                                "its memory has a copy where it had none",
+                                "its memory has another copy",
+                                "its view reads another range of the same copy",
+                            ];
+                            let text: String =
+                                view.as_ref().map(|v| format!("{v:?}")).unwrap_or_default().chars().take(200).collect();
+                            tracing::warn!(
+                                slot = index,
+                                found = WHAT[what],
+                                watched = ?before.map(|p| format!("{:#x}..{:#x}", p.watch.0, p.watch.1)),
+                                entry = ?before.and_then(|p| p.entry),
+                                view = %text,
+                                "buffer views picked by index: the sweep found a slot changed that no event had named (the \
+                                 first 32 are said)"
+                            );
                         }
                     }
-                    if fast {
-                        picks.update(index, now);
-                    } else {
-                        picks.replace_always(index, now);
-                    }
+                }
+                if fast {
+                    picks.update(index, now);
+                } else {
+                    picks.replace_always(index, now);
                 }
             }
         }
@@ -13515,10 +13500,8 @@ impl State {
             let (mut carried, mut next_bytes) = (0u64, 0);
             let mut lasts_mask = 0u8;
             built.found.clear();
-            #[cfg(target_arch = "x86_64")]
             let prefetch = staged_here.is_some() && crate::descriptor::stage::stand_prefetch();
             for i in 0..built.entries.len() {
-                #[cfg(target_arch = "x86_64")]
                 if prefetch && i + PREFETCH_AHEAD < built.entries.len() {
                     let ahead = i + PREFETCH_AHEAD;
                     let record = record_at(ahead);
@@ -17469,7 +17452,6 @@ mod tests {
         assert_eq!(hit(&mut memo, &rec, (10, 3)), None);
     }
 
-    #[cfg(target_arch = "x86_64")]
     #[test]
     fn staged_memo_holds_only_the_views_a_repeat_answers_without_the_table() {
         let mut memo = StagedMemo { enabled: true, ..Default::default() };
@@ -17690,7 +17672,6 @@ mod tests {
         assert_eq!(state.cached_srv(direct), Some((0xb000, 4)));
     }
 
-    #[cfg(windows)]
     #[test]
     #[ignore = "requires an isolated D3D12 device and buffer registry"]
     fn promoted_constants_after_unrelated_barrier_reuse_cpu_scratch() {
@@ -17740,7 +17721,6 @@ mod tests {
 
     /// DXIL of a mesh program whose one triangle covers nothing, by the
     /// compiler `DXC` names.
-    #[cfg(windows)]
     fn mesh_dxil() -> Vec<u8> {
         const SOURCE: &str = "struct V { float4 at : SV_Position; };\n\
             [outputtopology(\"triangle\")] [numthreads(1, 1, 1)]\n\
@@ -17769,7 +17749,6 @@ mod tests {
     /// reads the constant views of the table at root parameter 0: 256 bytes
     /// each, which the title's processor wrote off the host's 256-byte
     /// alignment.
-    #[cfg(windows)]
     struct MeshDraws {
         list: HostList,
         state: Box<State>,
@@ -17779,7 +17758,6 @@ mod tests {
         arguments: Box<[u32; 64]>,
     }
 
-    #[cfg(windows)]
     impl MeshDraws {
         /// The title pipeline for `constants` views; `set` says what its
         /// program stores (nothing otherwise).
@@ -17851,7 +17829,6 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
     #[test]
     #[ignore = "requires DXC and an isolated D3D12 device with mesh shaders; run with --ignored --exact"]
     fn constants_stand_across_mesh_draws_that_store_nothing() {
@@ -17885,7 +17862,6 @@ mod tests {
     /// host's recording of it included. One program that reads constants
     /// alone, drawn over and over: a model, not a frame of the title's.
     /// `LARP_MESH_KEEPS_EPOCH=0` measures the way before.
-    #[cfg(windows)]
     #[test]
     #[ignore = "CPU microbenchmark on a D3D12 device, needs DXC; run alone with optimized larp-gpu and --nocapture"]
     fn benchmark_mesh_draws_that_store_nothing() {
@@ -18979,13 +18955,13 @@ mod tests {
 mod picks_tests {
     use std::sync::Arc;
 
-    use super::{HeldSplit, HoldKind, Picked, Picks, ResolvedSlot, joined, setting_off};
+    use super::{HeldSplit, HoldKind, Picked, Picks, joined, setting_off};
 
     /// Past the size of the most common watches' places.
     const LONG: u64 = 4 << 20;
 
     /// The outcome of a look at one slot, kept as a pass over many keeps it.
-    fn keep(picks: &mut Picks<u32>, slot: u32, found: ResolvedSlot<u32>) {
+    fn keep(picks: &mut Picks<u32>, slot: u32, found: Option<Picked<u32>>) {
         for part in &mut picks.parts() {
             part.keep(&[slot], std::slice::from_ref(&found));
         }
@@ -19185,38 +19161,20 @@ mod picks_tests {
     }
 
     #[test]
-    fn held_pick_keeps_its_span_and_skips_the_sweep_until_drain() {
+    fn a_pick_goes_with_its_view_and_is_replaced_when_its_slot_is_used_again() {
         let mut picks = Picks::<u32>::default();
         picks.update(7, Some(Picked { copy: Some((Arc::new(1), 100, 200)), watch: (80, 256), entry: Some(3) }));
-        let spans = picks.spans.published();
-        for _ in 0..3 {
-            keep(&mut picks, 7, ResolvedSlot::Held);
-            assert!(Arc::ptr_eq(&spans, &picks.spans.published()));
-            assert_eq!(picks.spans.views(), 1);
-            assert!(pairs(&picks).contains(&(3, 7)));
-            let mut matching = Vec::new();
-            picks.watches.meeting(&[(80, 81)], &mut matching);
-            assert_eq!(matching, [7]);
-        }
+        let now = Picked { copy: Some((Arc::new(2), 512, 576)), watch: (512, 576), entry: Some(4) };
+        keep(&mut picks, 7, Some(now));
+        assert_eq!(snap_sorted(&mut picks), [(2, 512, 576)]);
+        assert_eq!(pairs(&picks), [(4, 7)].into());
+        assert_eq!(watches(&picks), [(512, 576)]);
 
-        keep(&mut picks, 7, ResolvedSlot::Resolved(None));
+        keep(&mut picks, 7, None);
         assert_eq!(picks.spans.views(), 0);
         assert!(pairs(&picks).is_empty());
         assert!(watches(&picks).is_empty());
         assert!(picks.spans.published().is_empty());
-    }
-
-    #[test]
-    fn held_pick_replaced_when_slot_reused_before_next_pass() {
-        let mut picks = Picks::<u32>::default();
-        picks.update(7, Some(Picked { copy: Some((Arc::new(1), 100, 200)), watch: (80, 256), entry: Some(3) }));
-        keep(&mut picks, 7, ResolvedSlot::Held);
-        // The drain and the following write can name the same slot in a single batch.
-        let now = Picked { copy: Some((Arc::new(2), 512, 576)), watch: (512, 576), entry: Some(4) };
-        keep(&mut picks, 7, ResolvedSlot::Resolved(Some(now)));
-        assert_eq!(snap_sorted(&mut picks), [(2, 512, 576)]);
-        assert_eq!(pairs(&picks), [(4, 7)].into());
-        assert_eq!(watches(&picks), [(512, 576)]);
     }
 
     #[test]
@@ -19379,11 +19337,10 @@ mod picks_tests {
             // Slots pages apart, some of them once more in the same place.
             let slots: Vec<u32> = (0..700).filter(|_| next(3) != 0).map(|slot| slot * 37).collect();
             let shift = next(5);
-            let found: Vec<ResolvedSlot<u32>> = slots
+            let found: Vec<Option<Picked<u32>>> = slots
                 .iter()
                 .map(|&slot| match next(12) {
-                    0 => ResolvedSlot::Held,
-                    1 => ResolvedSlot::Resolved(None),
+                    0 | 1 => None,
                     kind => {
                         // As the title moves its views to other slots: what
                         // a slot gets, another had.
@@ -19392,7 +19349,7 @@ mod picks_tests {
                         let len = [0, 64, 1 << 12, 1 << 20, 3 << 20, 20 << 20, 300 << 20][(id % 7) as usize];
                         let copy = (kind != 2).then(|| (copies[(id % 40) as usize].clone(), from, from + len));
                         let entry = (id % 3 != 0).then_some((id % 50) as u32);
-                        ResolvedSlot::Resolved(Some(Picked { copy, watch: (from, from + len), entry }))
+                        Some(Picked { copy, watch: (from, from + len), entry })
                     }
                 })
                 .collect();
@@ -19401,9 +19358,8 @@ mod picks_tests {
             }
             for (slot, found) in slots.into_iter().zip(found) {
                 match found {
-                    ResolvedSlot::Held => {}
-                    ResolvedSlot::Resolved(None) => drop(plain.remove(&slot)),
-                    ResolvedSlot::Resolved(Some(now)) => drop(plain.insert(slot, now)),
+                    None => drop(plain.remove(&slot)),
+                    Some(now) => drop(plain.insert(slot, now)),
                 }
             }
             let mut kept: Vec<u32> = picks.watches.slots().collect();
@@ -20545,7 +20501,6 @@ mod promoted_stage_cache_tests {
 
     /// A view table of streamed textures alone, bound as `State::stage_lists`
     /// binds one, on a real device.
-    #[cfg(windows)]
     struct StreamedTable {
         list: HostList,
         heap: Box<crate::descriptor::Heap>,
@@ -20559,7 +20514,6 @@ mod promoted_stage_cache_tests {
         bundle: crate::pipeline::host::BundlePlan,
     }
 
-    #[cfg(windows)]
     impl StreamedTable {
         const TEXTURE_2D: u8 = 2;
 
@@ -20665,7 +20619,6 @@ mod promoted_stage_cache_tests {
         }
     }
 
-    #[cfg(windows)]
     #[test]
     #[ignore = "requires an isolated D3D12 device; run with --ignored --exact"]
     fn streamed_texture_reads_stand_until_their_view_is_made_again() {
@@ -20687,7 +20640,6 @@ mod promoted_stage_cache_tests {
         table.done();
     }
 
-    #[cfg(windows)]
     #[test]
     #[ignore = "requires an isolated D3D12 device; run with --ignored --exact"]
     fn bundles_of_streamed_textures_stand_until_a_view_is_made_again() {
@@ -20701,7 +20653,6 @@ mod promoted_stage_cache_tests {
     }
 
     /// `LARP_REGISTRY_READS_STAND=0` measures the way before.
-    #[cfg(windows)]
     #[test]
     #[ignore = "CPU microbenchmark on a D3D12 device, run alone with optimized larp-gpu and --nocapture"]
     fn benchmark_binds_of_a_table_of_streamed_textures() {

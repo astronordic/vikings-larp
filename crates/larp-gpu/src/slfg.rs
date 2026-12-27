@@ -4,8 +4,6 @@ use std::sync::atomic::{AtomicBool, Ordering::{Acquire, Release}};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList;
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
-use windows::Win32::Graphics::Dxgi::IDXGISwapChain3;
 use windows::core::Interface;
 
 use super::held;
@@ -100,7 +98,7 @@ impl Recovery {
 }
 
 /// The SDK owns the plugin's allocations. Leave short pauses on the
-/// cached retain path and explicitly free only a departed generator.
+/// cached retain path and explicitly free it only when it goes off.
 /// Wait for pre-switch submissions and cancel if DLSS-G is reselected.
 static RELEASE_AFTER: Mutex<Option<u64>> = Mutex::new(None);
 
@@ -204,8 +202,6 @@ pub(super) fn make_ahead(
     side: &mut Option<super::Presenting>,
     finished: Option<super::Finished>,
     host: &Host,
-    swap_chain: &IDXGISwapChain3,
-    window: ([u32; 2], DXGI_FORMAT),
 ) {
     static ON: OnceLock<bool> = OnceLock::new();
     static AHEAD: Mutex<Ahead> = Mutex::new(Ahead { presents: 0, asked: false });
@@ -219,13 +215,13 @@ pub(super) fn make_ahead(
     let Some(_ngx) = crate::dlss::try_lock() else { return };
     ahead.asked = true;
     if side.is_none() {
-        *side = super::Presenting::new(super::Generator::Dlss, host, swap_chain, window);
+        *side = super::Presenting::new(host);
     }
     let Some(p) = side.as_mut() else { return };
     let finished = finished.unwrap_or_else(|| p.reap());
     let started = Instant::now();
     let mut result = None;
-    let ran = p.run_if(host, finished, false, |list| result = allocate_resources(list), |_| true);
+    let ran = p.run(host, finished, false, |list| result = allocate_resources(list));
     tracing::info!(
         ?result,
         ran,

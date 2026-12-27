@@ -20,7 +20,6 @@ __pycache__/
 # Local runtime downloads and game-derived data.
 /D3D12/
 /dlss/
-/fsr/
 /streamline/
 /sdl3-license.txt
 /.cache/

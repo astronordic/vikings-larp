@@ -513,11 +513,8 @@ fn stage(
 
 fn drain_stores() {
     // Drain WC stores before a different CPU can reuse or submit this slice.
-    #[cfg(target_arch = "x86_64")]
     // SAFETY: SFENCE only orders this processor's stores.
     unsafe { std::arch::x86_64::_mm_sfence() };
-    #[cfg(not(target_arch = "x86_64"))]
-    std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
 }
 
 fn reserve<'a>(

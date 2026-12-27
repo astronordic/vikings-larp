@@ -247,7 +247,6 @@ fn worker() -> Option<&'static mpsc::SyncSender<Work>> {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     crate::host::frame_thread();
                     // SAFETY: the pseudo handle is always this worker's thread.
-                    #[cfg(windows)]
                     unsafe {
                         use windows_sys::Win32::System::Threading::{
                             GetCurrentThread, SetThreadPriority,

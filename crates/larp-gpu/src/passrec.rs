@@ -1330,8 +1330,8 @@ fn write_loop(receive: &std::sync::mpsc::Receiver<Job>) {
 /// line of the folder's `packs.txt`: the copy's name as the index has it,
 /// the pack, the copy's first byte and length in it, and for a texture the
 /// five words a `PRB1` header holds. A file for each copy is some two
-/// hundred files a frame, and under Proton the writer makes a few hundred a
-/// second: the pool then stood full and ten frames in eleven were dropped.
+/// hundred files a frame, more than the writer makes in that time: the pool
+/// then stands full and frames are dropped.
 fn write_chunks() {
     use std::fmt::Write;
     static PACKS: AtomicU64 = AtomicU64::new(0);

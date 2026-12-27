@@ -7,9 +7,8 @@
 //! when freed, each with paging work on the card, and NVIDIA's driver then
 //! has every queue of the device wait on one fence at a later submission
 //! (kernel traces of two runs: 230 allocations a second, 580
-//! paging operations, each queue told to wait eight times a frame). Under
-//! vkd3d-proton they are pieces of larger Vulkan allocations and cost
-//! nothing there. So what a frame makes is said by its maker, to be kept
+//! paging operations, each queue told to wait eight times a frame). So
+//! what a frame makes is said by its maker, to be kept
 //! and used again instead.
 
 use std::collections::HashMap;

@@ -131,7 +131,6 @@ pub fn wait_drained_lockfree(max_ms: u64) {
 
 /// The global queue lives until process exit. Let its reader finish any
 /// in-flight write, even if the pipe was still blocked at shutdown.
-#[cfg(windows)]
 pub fn worker_thread_id() -> Option<u32> {
     use std::os::windows::io::{AsRawHandle, RawHandle};
     #[link(name = "kernel32")]
@@ -799,7 +798,6 @@ mod tests {
             );
             let submitted = ACTIVE_TX.get().map(|queue| {
                 assert!(DIRECT_STDERR.get());
-                #[cfg(windows)]
                 assert_ne!(worker_thread_id().unwrap(), 0);
                 queue.submitted.load(Ordering::Relaxed)
             });

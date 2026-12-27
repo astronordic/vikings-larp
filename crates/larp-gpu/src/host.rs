@@ -446,13 +446,9 @@ fn release_submit_leases(leases: Vec<crate::allocators::Lease>) {
 static COPIES_UNSIGNALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 // Adapted from VGLALALA/vodka-rdna b6572d08, via iceboerg00/larp-amd
-// be97eb5 (GPL-3.0). Keep the extra ordering opt-in on other adapters.
-fn new_tiles_after_copies(amd: bool, setting: Option<&str>) -> bool {
-    match setting.map(str::trim) {
-        Some("0") => false,
-        Some("1") => true,
-        _ => amd,
-    }
+// be97eb5 (GPL-3.0). The extra ordering is opt-in.
+fn new_tiles_after_copies(setting: Option<&str>) -> bool {
+    setting.is_some_and(|v| v.trim() == "1")
 }
 
 #[cfg(test)]
@@ -460,19 +456,11 @@ mod tile_copy_tests {
     use super::new_tiles_after_copies;
 
     #[test]
-    fn new_mappings_default_to_copy_ordering_only_on_amd() {
-        for setting in [None, Some(""), Some("unknown")] {
-            assert!(new_tiles_after_copies(true, setting));
-            assert!(!new_tiles_after_copies(false, setting));
+    fn new_mappings_go_behind_copies_only_when_asked() {
+        for setting in [None, Some(""), Some("unknown"), Some(" 0 ")] {
+            assert!(!new_tiles_after_copies(setting));
         }
-    }
-
-    #[test]
-    fn new_mappings_allow_explicit_copy_ordering_overrides() {
-        for amd in [false, true] {
-            assert!(!new_tiles_after_copies(amd, Some(" 0 ")));
-            assert!(new_tiles_after_copies(amd, Some(" 1 ")));
-        }
+        assert!(new_tiles_after_copies(Some(" 1 ")));
     }
 }
 
@@ -699,26 +687,18 @@ fn copy_phase_barrier_group(global: &D3D12_GLOBAL_BARRIER) -> D3D12_BARRIER_GROU
 static COPY_PHASES_JOINED: AtomicU64 = AtomicU64::new(0);
 
 /// Whether the copy queue takes enhanced global barriers between drains
-/// (`LARP_COPY_ENHANCED_BARRIER`: `1` / `0` force; unset, every host but
-/// AMD's, whose SDMA queues hung on them, 0x887A0006, in larp-more-better).
+/// (`LARP_COPY_ENHANCED_BARRIER`, default on).
 fn copy_queue_barriers() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = copy_barriers_for(
-            larp_shader::emit::host_is_amd(),
-            std::env::var("LARP_COPY_ENHANCED_BARRIER").ok().as_deref(),
-        );
+        let on = copy_barriers_for(std::env::var("LARP_COPY_ENHANCED_BARRIER").ok().as_deref());
         tracing::info!(on, "copy queue: drains of one batch behind a barrier in one list (LARP_COPY_ENHANCED_BARRIER)");
         on
     })
 }
 
-fn copy_barriers_for(amd: bool, value: Option<&str>) -> bool {
-    match value.map(str::trim) {
-        Some(v) if ["1", "on", "true", "yes"].iter().any(|w| v.eq_ignore_ascii_case(w)) => true,
-        Some(v) if ["0", "off", "false", "no"].iter().any(|w| v.eq_ignore_ascii_case(w)) => false,
-        _ => !amd,
-    }
+fn copy_barriers_for(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| ["0", "off", "false", "no"].iter().any(|w| v.trim().eq_ignore_ascii_case(w)))
 }
 
 /// One upload's surviving destination bytes, `[from, to)`.
@@ -1291,9 +1271,8 @@ pub(crate) fn note_texture(what: &'static str, texture: &ID3D12Resource) {
 
 /// What a noted host object was, logged when the host destroys the object:
 /// kept as private data of the object, which the host releases when it
-/// destroys it, after it gave back the object's memory (vkd3d-proton
-/// `d3d12_resource_destroy`, as D3D12 does). A minimal COM object: its first
-/// field is the table of `IUnknown`'s three methods.
+/// destroys it, after it gave back the object's memory. A minimal COM
+/// object: its first field is the table of `IUnknown`'s three methods.
 #[repr(C)]
 struct Gone {
     methods: &'static GoneMethods,
@@ -2194,9 +2173,7 @@ pub(crate) fn private_bytes() -> u64 {
 /// private working set in the longer form of the counters
 /// (`PROCESS_MEMORY_COUNTERS_EX2`, Windows 10 22H2 on); a system that
 /// fills only the short form leaves the field 0, or refuses the longer
-/// one, and the private bytes stand in: an older Windows, and Wine, whose
-/// private bytes are the anonymous memory resident or swapped out, so the
-/// same thing already.
+/// one, and the private bytes stand in: an older Windows.
 pub(crate) fn private_resident() -> u64 {
     use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -2567,15 +2544,14 @@ mod dred_gate_tests {
 }
 
 /// The end of a failure report: the debug layer's first error, the
-/// driver's and vkd3d-proton's fault dumps given time, then the report.
+/// driver's fault dump given time, then the report.
+#[cfg_attr(not(feature = "aftermath"), allow(unused_variables))]
 fn report_failure(host: Option<&Host>, mut text: String, removed: bool) -> ! {
     if let Some(host) = host {
         match host.log_messages() {
             Some(first) => text.push_str(&format!("; debug layer: {first}")),
             None if host.messages.is_none() => text.push_str(
-                "; no debug layer messages (LARP_D3D12_DEBUG=1, where the D3D12 has the layer; \
-                 vkd3d-proton has none, and reports a fault in its own log with VKD3D_CONFIG=fault and \
-                 VKD3D_DEBUG=err)",
+                "; no debug layer messages (LARP_D3D12_DEBUG=1, where the D3D12 has the layer)",
             ),
             None => {}
         }
@@ -2587,30 +2563,10 @@ fn report_failure(host: Option<&Host>, mut text: String, removed: bool) -> ! {
     if removed {
         crate::aftermath::wait_dump();
     }
-    // vkd3d-proton marks the device removed before it writes its fault
-    // report (up to 5 s to see the loss, 1 s for the driver's report: its
-    // `device.c`, `d3d12_device_report_fault`); ending the process at once
-    // would cut the report off.
-    if removed && let Some(config) = vkd3d_reports_faults() {
-        tracing::error!("device removal: the process ends in 6 s, after vkd3d-proton's fault report (VKD3D_CONFIG={config})");
-        std::thread::sleep(std::time::Duration::from_secs(6));
-    }
     match ON_FAILURE.get() {
         Some(report) => report(&text),
         None => std::process::abort(),
     }
-}
-
-/// `VKD3D_CONFIG`, if it asks vkd3d-proton for its fault report or its
-/// breadcrumbs (`fault`, `breadcrumbs`, `breadcrumbs_sync`,
-/// `breadcrumbs_trace`: whole names between commas or semicolons, as it
-/// reads them).
-fn vkd3d_reports_faults() -> Option<String> {
-    let config = std::env::var("VKD3D_CONFIG").ok()?;
-    config
-        .split([',', ';'])
-        .any(|o| o == "fault" || o == "breadcrumbs" || o == "breadcrumbs_sync" || o == "breadcrumbs_trace")
-        .then_some(config)
 }
 
 // Retain the first initialization failure. Optional consumers may decline
@@ -2637,20 +2593,6 @@ pub(crate) fn shadow_od() -> bool {
 enum HostUse {
     Gameplay,
     ShaderPreparation,
-}
-
-impl HostUse {
-    fn needs_streamline(self, xess_fg: bool) -> bool {
-        self == Self::Gameplay && !xess_fg
-    }
-}
-
-#[test]
-fn only_gameplay_without_xess_fg_loads_streamline() {
-    assert!(HostUse::Gameplay.needs_streamline(false));
-    assert!(!HostUse::Gameplay.needs_streamline(true));
-    assert!(!HostUse::ShaderPreparation.needs_streamline(false));
-    assert!(!HostUse::ShaderPreparation.needs_streamline(true));
 }
 
 /// Offline commands own their process. Select the same device before probing
@@ -2731,11 +2673,13 @@ pub fn make_device_ahead() -> DeviceAhead {
 struct DeviceFailure {
     error: windows::core::Error,
     missing_barriers: bool,
+    /// Why the PC's cards are refused, before any device is made.
+    refused: Option<String>,
 }
 
 impl From<windows::core::Error> for DeviceFailure {
     fn from(error: windows::core::Error) -> Self {
-        Self { error, missing_barriers: false }
+        Self { error, missing_barriers: false, refused: None }
     }
 }
 
@@ -2750,6 +2694,9 @@ impl DeviceFailure {
     }
 
     fn startup_message(&self) -> String {
+        if let Some(refused) = &self.refused {
+            return refused.clone();
+        }
         match self.error.code().0 as u32 {
             0x887e_0003 => "The D3D12 SDK version configuration of the host exe is invalid. (0x887E0003)".into(),
             0x887a_0004 if self.missing_barriers =>
@@ -2775,8 +2722,9 @@ fn initialize_once<T>(
 ) -> Result<&T, &str> {
     slot.get_or_init(|| {
         initialize().map_err(|e| {
-            tracing::error!(error = %e.error, "host device: no D3D12 device; command lists will not run");
-            e.startup_message()
+            let message = e.startup_message();
+            tracing::error!(error = %e.error, "host device: no D3D12 device; command lists will not run: {message}");
+            message
         })
     })
     .as_ref()
@@ -2877,6 +2825,27 @@ mod device_startup_tests {
     }
 }
 
+/// What the program needs, as the launcher says it too.
+const REQUIREMENT: &str = "vikings-larp runs only on Windows with an NVIDIA graphics card";
+
+const NVIDIA: u32 = 0x10de;
+
+/// Refuses Wine (its ntdll exports `wine_get_version`), whose D3D12 is not
+/// the card driver's. Asked once at the start, before anything else is done.
+pub fn refuse_wine() -> Result<(), String> {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+    // SAFETY: plain lookups in ntdll, always loaded.
+    let wine = unsafe {
+        let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
+        !ntdll.is_null() && GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()).is_some()
+    };
+    refuse_wine_if(wine)
+}
+
+fn refuse_wine_if(wine: bool) -> Result<(), String> {
+    if wine { Err(format!("{REQUIREMENT}. Wine and Proton are not supported.")) } else { Ok(()) }
+}
+
 // Reject WARP even when a driver reports it without the software flag.
 fn hardware_adapter(desc: &DXGI_ADAPTER_DESC1) -> bool {
     desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0
@@ -2885,11 +2854,31 @@ fn hardware_adapter(desc: &DXGI_ADAPTER_DESC1) -> bool {
 
 type SelectedDevice = (ID3D12Device, IDXGIAdapter1, DXGI_ADAPTER_DESC1);
 
-/// Use the launcher's high-performance ordering. Older DXGI and some
-/// Wine versions only provide EnumAdapters1, in display order. Prefer
-/// dedicated memory there, and keep a usable UMA device as a fallback.
-fn select_device(usage: HostUse) -> Result<SelectedDevice, DeviceFailure> {
-    crate::kernelcalls::install();
+/// NVIDIA's cards among `found`, in its order. A laptop also lists the
+/// processor's own graphics, often first: those are passed over. Without
+/// one, the refusal names the cards there are.
+fn nvidia_only<T>(found: Vec<(T, DXGI_ADAPTER_DESC1)>) -> Result<Vec<(T, DXGI_ADAPTER_DESC1)>, String> {
+    let (cards, others): (Vec<_>, Vec<_>) =
+        found.into_iter().filter(|(_, desc)| hardware_adapter(desc)).partition(|(_, desc)| desc.VendorId == NVIDIA);
+    if !cards.is_empty() {
+        return Ok(cards);
+    }
+    let mut names: Vec<String> = Vec::new();
+    for (_, desc) in &others {
+        let name = String::from_utf16_lossy(&desc.Description);
+        let name = name.trim_end_matches('\0').trim();
+        let name = if name.is_empty() { format!("a card of vendor {:#06x}", desc.VendorId) } else { name.to_owned() };
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let names = if names.is_empty() { "no graphics card".to_owned() } else { names.join(", ") };
+    Err(format!("{REQUIREMENT}. Found: {names}."))
+}
+
+/// NVIDIA's cards in the launcher's high-performance ordering. Older DXGI
+/// only provides EnumAdapters1, in display order: the most memory first there.
+fn nvidia_adapters() -> Result<Vec<(IDXGIAdapter1, DXGI_ADAPTER_DESC1)>, DeviceFailure> {
     // SAFETY: each interface and descriptor is returned by this factory.
     let factory = unsafe { CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))? };
     let preferred = factory.cast::<IDXGIFactory6>().ok();
@@ -2905,75 +2894,146 @@ fn select_device(usage: HostUse) -> Result<SelectedDevice, DeviceFailure> {
             .filter_map(|adapter| {
                 // SAFETY: a live adapter from the enumeration above.
                 let desc = unsafe { adapter.GetDesc1() }.ok()?;
-                hardware_adapter(&desc).then_some((adapter, desc))
+                Some((adapter, desc))
             })
             .collect::<Vec<_>>()
     };
-    let mut adapters = if preferred.is_some() { enumerate(true) } else { Vec::new() };
-    if adapters.is_empty() {
-        adapters = enumerate(false);
-        adapters.sort_by_key(|(_, desc)| std::cmp::Reverse(desc.DedicatedVideoMemory));
-    }
+    let by_preference = if preferred.is_some() { nvidia_only(enumerate(true)).ok() } else { None };
+    by_preference
+        .map_or_else(
+            || {
+                let mut adapters = enumerate(false);
+                adapters.sort_by_key(|(_, desc)| std::cmp::Reverse(desc.DedicatedVideoMemory));
+                nvidia_only(adapters)
+            },
+            Ok,
+        )
+        .map_err(|refused| DeviceFailure {
+            error: windows::core::Error::new(DXGI_ERROR_UNSUPPORTED, "no NVIDIA adapter"),
+            missing_barriers: false,
+            refused: Some(refused),
+        })
+}
 
+/// The first NVIDIA card that passes the checks.
+fn select_device(usage: HostUse) -> Result<SelectedDevice, DeviceFailure> {
+    crate::kernelcalls::install();
     let mut last_error = None;
-    let usable = adapters.into_iter().filter_map(|(adapter, desc)| {
-        match checked_device(&adapter, desc.VendorId, usage) {
-            Ok((device, integrated)) => Some(((device, adapter, desc), integrated)),
+    for (adapter, desc) in nvidia_adapters()? {
+        match checked_device(&adapter, usage) {
+            Ok(device) => return Ok((device, adapter, desc)),
             Err(error) => {
                 tracing::warn!(vendor = desc.VendorId, device = desc.DeviceId, error = %error.error, "host device: skipping unsupported adapter");
                 error.remember(&mut last_error);
-                None
             }
         }
-    });
-    prefer_discrete(usable).ok_or_else(|| {
-        last_error.unwrap_or_else(|| windows::core::Error::new(DXGI_ERROR_UNSUPPORTED, "no D3D12 hardware adapter").into())
-    })
-}
-
-/// Keep the first usable integrated GPU only if no discrete one works.
-/// Stop creating devices as soon as a discrete one passes the checks.
-fn prefer_discrete<T>(usable: impl IntoIterator<Item = (T, bool)>) -> Option<T> {
-    let mut uma = None;
-    for (candidate, integrated) in usable {
-        if !integrated {
-            return Some(candidate);
-        }
-        uma.get_or_insert(candidate);
     }
-    uma
+    Err(last_error.unwrap_or_else(|| windows::core::Error::new(DXGI_ERROR_UNSUPPORTED, "no D3D12 hardware adapter").into()))
 }
 
-#[test]
-fn hybrid_adapter_selection_prefers_discrete_and_preserves_dxgi_order() {
-    let amd_igpu = (0x1002, true);
-    let nvidia = (0x10de, false);
-    let radeon = (0x1002, false);
-    assert_eq!(prefer_discrete([amd_igpu, nvidia]), Some(0x10de));
-    assert_eq!(prefer_discrete([radeon, nvidia]), Some(0x1002));
-    assert_eq!(prefer_discrete([nvidia, radeon]), Some(0x10de));
-    assert_eq!(prefer_discrete([amd_igpu]), Some(0x1002));
-    assert_eq!(prefer_discrete::<u32>([]), None);
+/// A device of its own on the NVIDIA card a run would take, without the
+/// process-wide host, driver profile, NGX or Streamline.
+#[cfg(test)]
+pub(crate) fn test_device() -> windows::core::Result<ID3D12Device> {
+    let (adapter, _) = nvidia_adapters().map_err(|e| e.error)?.swap_remove(0);
+    let mut device: Option<ID3D12Device> = None;
+    // SAFETY: a live adapter and an out pointer of ours.
+    unsafe { D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device)? };
+    device.ok_or_else(windows::core::Error::empty)
+}
+
+#[cfg(test)]
+mod supported_card_tests {
+    use super::*;
+
+    const AMD: u32 = 0x1002;
+    const INTEL: u32 = 0x8086;
+
+    fn card(vendor: u32, name: &str) -> (u32, DXGI_ADAPTER_DESC1) {
+        let mut desc = DXGI_ADAPTER_DESC1 { VendorId: vendor, ..Default::default() };
+        for (to, from) in desc.Description.iter_mut().zip(name.encode_utf16()) {
+            *to = from;
+        }
+        (vendor, desc)
+    }
+
+    fn software(vendor: u32) -> (u32, DXGI_ADAPTER_DESC1) {
+        let (id, mut desc) = card(vendor, "Software");
+        desc.Flags = DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32;
+        (id, desc)
+    }
+
+    /// WARP as some systems list it: without the flag.
+    fn warp() -> (u32, DXGI_ADAPTER_DESC1) {
+        let (id, mut desc) = card(0x1414, "Microsoft Basic Render Driver");
+        desc.DeviceId = 0x8c;
+        (id, desc)
+    }
+
+    fn picked(found: Vec<(u32, DXGI_ADAPTER_DESC1)>) -> Result<Vec<u32>, String> {
+        nvidia_only(found).map(|cards| cards.into_iter().map(|(vendor, _)| vendor).collect())
+    }
+
+    #[test]
+    fn only_nvidia_cards_are_considered_wherever_they_are_listed() {
+        let nvidia = card(NVIDIA, "NVIDIA GeForce RTX 4060");
+        let radeon = card(AMD, "AMD Radeon(TM) Graphics");
+        let uhd = card(INTEL, "Intel(R) UHD Graphics");
+        assert_eq!(picked(vec![nvidia]), Ok(vec![NVIDIA]));
+        assert_eq!(picked(vec![radeon, nvidia]), Ok(vec![NVIDIA]));
+        assert_eq!(picked(vec![uhd, nvidia]), Ok(vec![NVIDIA]));
+        assert_eq!(picked(vec![uhd, radeon, warp(), nvidia, radeon]), Ok(vec![NVIDIA]));
+        assert_eq!(picked(vec![nvidia, nvidia]), Ok(vec![NVIDIA, NVIDIA]));
+    }
+
+    #[test]
+    fn a_pc_without_an_nvidia_card_is_refused_with_the_cards_it_has() {
+        let radeon = card(AMD, "AMD Radeon RX 7900 XTX");
+        let uhd = card(INTEL, "Intel(R) UHD Graphics");
+        let refusal = |found: &str| Err(format!("{REQUIREMENT}. Found: {found}."));
+        assert_eq!(picked(vec![radeon]), refusal("AMD Radeon RX 7900 XTX"));
+        assert_eq!(picked(vec![uhd]), refusal("Intel(R) UHD Graphics"));
+        assert_eq!(picked(vec![uhd, radeon, uhd]), refusal("Intel(R) UHD Graphics, AMD Radeon RX 7900 XTX"));
+        assert_eq!(picked(vec![card(AMD, "")]), refusal("a card of vendor 0x1002"));
+        assert_eq!(picked(vec![software(NVIDIA), warp()]), refusal("no graphics card"));
+        assert_eq!(picked(vec![]), refusal("no graphics card"));
+    }
+
+    #[test]
+    fn a_refused_card_is_the_message_of_the_failed_start() {
+        let slot = OnceLock::<Result<(), String>>::new();
+        let refused = nvidia_only(vec![card(AMD, "AMD Radeon RX 7900 XTX")]).unwrap_err();
+        let failure = DeviceFailure {
+            error: DXGI_ERROR_UNSUPPORTED.into(),
+            missing_barriers: false,
+            refused: Some(refused.clone()),
+        };
+        assert_eq!(initialize_once(&slot, || Err(failure)), Err(refused.as_str()));
+    }
+
+    #[test]
+    fn wine_is_refused() {
+        assert_eq!(refuse_wine_if(true), Err(format!("{REQUIREMENT}. Wine and Proton are not supported.")));
+        assert_eq!(refuse_wine_if(false), Ok(()));
+        assert_eq!(refuse_wine(), Ok(()), "the tests run on Windows");
+    }
 }
 
 fn checked_device(
     adapter: &IDXGIAdapter1,
-    vendor: u32,
     usage: HostUse,
-) -> Result<(ID3D12Device, bool), DeviceFailure> {
-    if vendor == 0x10de {
-        // NVIDIA's interposers and profile must be ready before its device.
-        static PREPARE: std::sync::Once = std::sync::Once::new();
-        PREPARE.call_once(|| {
-            if usage == HostUse::Gameplay {
-                crate::streamline::load_mfg_unlocker();
-                crate::streamline::load_dlss_int8();
-            }
-            #[cfg(feature = "aftermath")]
-            crate::aftermath::enable();
-            crate::nvprofile::apply();
-        });
-    }
+) -> Result<ID3D12Device, DeviceFailure> {
+    // NVIDIA's interposers and profile must be ready before its device.
+    static PREPARE: std::sync::Once = std::sync::Once::new();
+    PREPARE.call_once(|| {
+        if usage == HostUse::Gameplay {
+            crate::streamline::load_mfg_unlocker();
+            crate::streamline::load_dlss_int8();
+        }
+        #[cfg(feature = "aftermath")]
+        crate::aftermath::enable();
+        crate::nvprofile::apply();
+    });
     // SAFETY: a hardware adapter and feature buffers of the indicated sizes.
     unsafe {
         let mut device: Option<ID3D12Device> = None;
@@ -2987,81 +3047,8 @@ fn checked_device(
             return Err(windows::core::Error::new(DXGI_ERROR_UNSUPPORTED, "host device requires Shader Model 6.6").into());
         }
         enhanced_barriers(&device)?;
-        let mut arch = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
-        let integrated = device
-            .CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE1, (&raw mut arch).cast(), size_of_val(&arch) as u32)
-            .is_ok() && arch.UMA.as_bool();
-        Ok((device, integrated))
+        Ok(device)
     }
-}
-
-// Bypass the process-wide host and its high-performance adapter preference.
-// Check the vendor before checked_device can run any vendor-specific setup.
-#[cfg(all(test, windows))]
-pub(crate) fn amd_test_device() -> windows::core::Result<ID3D12Device> {
-    // SAFETY: DXGI owns the enumerated adapters. Each feature query writes
-    // the matching structure, for node zero on the selected device.
-    unsafe {
-        let factory = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?;
-        for index in 0.. {
-            let adapter = match factory.EnumAdapters1(index) {
-                Err(e) if e.code() == DXGI_ERROR_NOT_FOUND => break,
-                result => result?,
-            };
-            let desc = adapter.GetDesc1()?;
-            if desc.VendorId != 0x1002
-                || !hardware_adapter(&desc)
-                || desc.Flags & DXGI_ADAPTER_FLAG_REMOTE.0 as u32 != 0
-            {
-                continue;
-            }
-            let name = String::from_utf16_lossy(&desc.Description);
-            eprintln!(
-                "DXGI[{index}] {} {:#06x}:{:#06x}, dedicated {} MiB, shared {} MiB, {:?}",
-                name.trim_end_matches('\0'),
-                desc.VendorId,
-                desc.DeviceId,
-                desc.DedicatedVideoMemory >> 20,
-                desc.SharedSystemMemory >> 20,
-                desc.AdapterLuid
-            );
-            let (device, integrated) =
-                checked_device(&adapter, desc.VendorId, HostUse::ShaderPreparation).map_err(|e| e.error)?;
-            assert_eq!(device.GetAdapterLuid(), desc.AdapterLuid);
-            let mut arch = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
-            let mut rt = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
-            let mut mesh = D3D12_FEATURE_DATA_D3D12_OPTIONS7::default();
-            device.CheckFeatureSupport(
-                D3D12_FEATURE_ARCHITECTURE1,
-                (&raw mut arch).cast(),
-                size_of_val(&arch) as u32,
-            )?;
-            device.CheckFeatureSupport(
-                D3D12_FEATURE_D3D12_OPTIONS5,
-                (&raw mut rt).cast(),
-                size_of_val(&rt) as u32,
-            )?;
-            device.CheckFeatureSupport(
-                D3D12_FEATURE_D3D12_OPTIONS7,
-                (&raw mut mesh).cast(),
-                size_of_val(&mesh) as u32,
-            )?;
-            assert_eq!(integrated, arch.UMA.as_bool());
-            eprintln!(
-                "Passed FL 12.0, SM 6.6, enhanced barriers, Device10 and CommandList7 checks; \
-                 UMA={integrated}, cache-coherent UMA={}, DXR tier={}.{}, mesh shaders={}",
-                arch.CacheCoherentUMA.as_bool(),
-                rt.RaytracingTier.0 / 10,
-                rt.RaytracingTier.0 % 10,
-                mesh.MeshShaderTier != D3D12_MESH_SHADER_TIER_NOT_SUPPORTED
-            );
-            return Ok(device);
-        }
-    }
-    Err(windows::core::Error::new(
-        DXGI_ERROR_NOT_FOUND,
-        "no local AMD hardware adapter",
-    ))
 }
 
 #[test]
@@ -3168,26 +3155,9 @@ fn open_side_joins_a_parked_close_and_reopens() {
     list.release();
 }
 
-#[test]
-fn adapter_filter_rejects_software_and_accepts_both_hardware_vendors() {
-    let mut desc = DXGI_ADAPTER_DESC1 { VendorId: 0x1002, ..Default::default() };
-    assert!(hardware_adapter(&desc));
-    desc.VendorId = 0x10de;
-    assert!(hardware_adapter(&desc));
-    desc.Flags = DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32;
-    assert!(!hardware_adapter(&desc));
-    desc.Flags = 0;
-    desc.VendorId = 0x1414;
-    desc.DeviceId = 0x8c;
-    assert!(!hardware_adapter(&desc));
-}
-
 /// Whether the selected adapter is an NVIDIA Blackwell GPU (RTX 50-series or
 /// Blackwell Pro/Workstation, excluding Ada/Quadro RTX 5000).
-fn is_blackwell_adapter(nvidia: bool, name: &str) -> bool {
-    if !nvidia {
-        return false;
-    }
+fn is_blackwell_adapter(name: &str) -> bool {
     let name = name.to_ascii_uppercase();
     let mut words = name.split_ascii_whitespace();
     words.clone().any(|word| word == "BLACKWELL")
@@ -3200,50 +3170,34 @@ fn is_blackwell_adapter(nvidia: bool, name: &str) -> bool {
 }
 
 /// Whether `SetBackgroundProcessingMode(DISABLE_BACKGROUND_WORK)` should be
-/// requested: defaults to NVIDIA only; `LARP_D3D_BG_WORK=1|on|true|yes` keeps
-/// background work enabled on all vendors, and `0|off|false|no` disables it on
-/// all vendors.
-fn disable_d3d_bg_work(nvidia: bool, asked: Option<&str>) -> bool {
-    match asked.map(str::trim) {
-        Some(v) if ["1", "on", "true", "yes"].iter().any(|k| v.eq_ignore_ascii_case(k)) => false,
-        Some(v) if ["0", "off", "false", "no"].iter().any(|k| v.eq_ignore_ascii_case(k)) => true,
-        _ => nvidia,
-    }
+/// requested: yes, unless `LARP_D3D_BG_WORK=1|on|true|yes` keeps background
+/// work enabled.
+fn disable_d3d_bg_work(asked: Option<&str>) -> bool {
+    !asked.is_some_and(|v| ["1", "on", "true", "yes"].iter().any(|k| v.trim().eq_ignore_ascii_case(k)))
 }
 
 #[cfg(test)]
 #[test]
-fn blackwell_detection_and_d3d_bg_work_vendor_gating() {
-    assert!(is_blackwell_adapter(true, "NVIDIA GeForce RTX 5090"));
-    assert!(is_blackwell_adapter(true, "NVIDIA GeForce RTX 5080"));
-    assert!(is_blackwell_adapter(true, "NVIDIA GeForce RTX 5070 Ti"));
-    assert!(is_blackwell_adapter(true, "NVIDIA GeForce RTX 5090D"));
-    assert!(is_blackwell_adapter(true, "NVIDIA RTX PRO 6000 Blackwell"));
-    assert!(!is_blackwell_adapter(true, "NVIDIA GeForce RTX 4090"));
-    assert!(!is_blackwell_adapter(true, "NVIDIA RTX 5000 Ada Generation"));
-    assert!(!is_blackwell_adapter(true, "NVIDIA Quadro RTX 5000"));
-    assert!(!is_blackwell_adapter(false, "AMD Radeon RTX 5090"));
+fn blackwell_detection_and_d3d_bg_work_default() {
+    assert!(is_blackwell_adapter("NVIDIA GeForce RTX 5090"));
+    assert!(is_blackwell_adapter("NVIDIA GeForce RTX 5080"));
+    assert!(is_blackwell_adapter("NVIDIA GeForce RTX 5070 Ti"));
+    assert!(is_blackwell_adapter("NVIDIA GeForce RTX 5090D"));
+    assert!(is_blackwell_adapter("NVIDIA RTX PRO 6000 Blackwell"));
+    assert!(!is_blackwell_adapter("NVIDIA GeForce RTX 4090"));
+    assert!(!is_blackwell_adapter("NVIDIA RTX 5000 Ada Generation"));
+    assert!(!is_blackwell_adapter("NVIDIA Quadro RTX 5000"));
 
-    // Default: NVIDIA disables background work, AMD/Intel keep it enabled.
-    assert!(disable_d3d_bg_work(true, None));
-    assert!(!disable_d3d_bg_work(false, None));
-    assert!(disable_d3d_bg_work(true, Some("")));
-    assert!(!disable_d3d_bg_work(false, Some("")));
-    // Explicit overrides apply to every vendor.
     for keep in ["1", "on", "TRUE", " yes "] {
-        assert!(!disable_d3d_bg_work(true, Some(keep)));
-        assert!(!disable_d3d_bg_work(false, Some(keep)));
+        assert!(!disable_d3d_bg_work(Some(keep)));
     }
-    for disable in ["0", "off", "FALSE", " no "] {
-        assert!(disable_d3d_bg_work(true, Some(disable)));
-        assert!(disable_d3d_bg_work(false, Some(disable)));
+    for disable in [None, Some(""), Some("0"), Some("off"), Some("FALSE"), Some(" no "), Some("fixed")] {
+        assert!(disable_d3d_bg_work(disable));
     }
 }
 
 fn create(usage: HostUse) -> Result<Host, DeviceFailure> {
-    // Before the device: vkd3d-proton reads its options when it is made.
-    crate::pipeline::prepare_host();
-    // And PIX's capture libraries hook its making.
+    // Before the device: PIX's capture libraries hook its making.
     crate::pix::load();
     // SAFETY: plain D3D12 object creation with valid descriptions.
     unsafe {
@@ -3301,25 +3255,13 @@ fn create(usage: HostUse) -> Result<Host, DeviceFailure> {
         }
         let (device, selected, desc) = select_device(usage)?;
         let adapter = selected.cast::<IDXGIAdapter3>().ok();
-        let nvidia = desc.VendorId == 0x10de;
-        let amd = desc.VendorId == 0x1002;
-        let rdna2 = amd && larp_shader::emit::rdna2_device(desc.DeviceId);
-        // Set these before any worker, heap probe, or translation cache key
-        // is made (vodka-rdna 830c64b, 48f5910). The console DXGI shim
-        // always reports AMD and is not the host's adapter.
-        larp_shader::emit::set_host_nvidia(nvidia);
-        larp_shader::emit::set_host_amd(amd);
-        larp_shader::emit::set_host_wine(on_wine());
-        larp_shader::emit::set_host_rdna2(rdna2);
-        let rx_9000 = larp_shader::emit::set_host_rx_9000(desc.VendorId, desc.DeviceId);
-        if amd {
-            crate::pipeline::set_glass_safe_device(desc.DeviceId);
-        }
+        // Set before any worker, heap probe, or translation cache key is made.
+        larp_shader::emit::set_host_nvidia(true);
         let description = String::from_utf16_lossy(&desc.Description);
         let name = description.trim_end_matches('\0');
-        let blackwell = is_blackwell_adapter(nvidia, name);
+        let blackwell = is_blackwell_adapter(name);
         larp_shader::emit::set_host_blackwell(blackwell);
-        let shadow_od = crate::shader_replace::needs_shadow_od(desc.VendorId, on_wine(), name, || {
+        let shadow_od = crate::shader_replace::needs_shadow_od(name, || {
             selected.CheckInterfaceSupport(&IDXGIDevice::IID).ok().map(|v| v as u64)
         });
         tracing::info!(
@@ -3327,17 +3269,14 @@ fn create(usage: HostUse) -> Result<Host, DeviceFailure> {
             vendor = format_args!("{:#06x}", desc.VendorId),
             device = format_args!("{:#06x}", desc.DeviceId),
             vram_mib = desc.DedicatedVideoMemory >> 20,
-            rdna2,
             blackwell,
             "host device: selected hardware adapter"
         );
-        if nvidia {
-            if usage.needs_streamline(crate::xefg::on()) {
-                crate::streamline::init(&device);
-            }
-            #[cfg(feature = "aftermath")]
-            crate::aftermath::initialize(&device);
+        if usage == HostUse::Gameplay {
+            crate::streamline::init(&device);
         }
+        #[cfg(feature = "aftermath")]
+        crate::aftermath::initialize(&device);
         // The runtime's background work (the driver compiling shaders again
         // on the "D3D Background Thread"s, for minutes after pipelines were
         // made or loaded) is left as it is: while those threads ran, the
@@ -3385,51 +3324,23 @@ fn create(usage: HostUse) -> Result<Host, DeviceFailure> {
         let event = CreateEventW(None, false, false, None)?;
         let rtv_size = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
         let dsv_size = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
-        if nvidia && larp_shader::emit::host_float_bits() != 0 {
+        if larp_shader::emit::host_float_bits() != 0 {
             tracing::info!(
                 bits = larp_shader::emit::host_float_bits(),
                 "NVIDIA float forms enabled (LARP_HOST_FLOAT: FMax/FMin, med3 clamp, legacy_mul)"
-            );
-        }
-        if amd {
-            tracing::info!(
-                rdna2,
-                rx_9000,
-                bvh_fences = larp_shader::emit::bvh_fences_enabled(),
-                heap_first_lane = larp_shader::emit::heap_first_lane_enabled(),
-                coherent_views = larp_shader::emit::coherent_views_enabled(),
-                no_live_quads = larp_shader::emit::no_live_quads(),
-                kills_go_on = larp_shader::emit::kills_go_on_key().as_deref().unwrap_or("off"),
-                shader_opt = larp_shader::emit::shader_opt(),
-                classifier_uint = larp_shader::emit::classifier_uint(),
-                "host device: AMD card, its workarounds are on"
-            );
-        }
-        if let Some(programs) = larp_shader::emit::kills_go_on_elsewhere() {
-            tracing::warn!(
-                programs,
-                "LARP_KILLS_GO_ON: not applied: it is for AMD cards, and this host is not one"
-            );
-        }
-        let unread = larp_shader::emit::kills_go_on_unread();
-        if !unread.is_empty() {
-            tracing::warn!(
-                ?unread,
-                "LARP_KILLS_GO_ON: entries that are no 16-digit shader hash (nor all, nor 0); the value is read as unset unless all is in it"
             );
         }
         tracing::info!("host device: D3D12 device made");
         // Before anything else has a static sampler (larpcity/larp #1858 + #3431).
         crate::pipeline::samplers::prime(&device);
         // Disable D3D12 / driver background shader recompilation ("D3D Background Thread"s)
-        // by default on NVIDIA only (adapted from larp-more-better v0.6.3, GPL-3.0-or-later):
+        // by default (adapted from larp-more-better v0.6.3, GPL-3.0-or-later):
         // on CPU-bound frames, NVIDIA's background compiler threads burn 15-35% CPU across
-        // 3-6 cores mid-play. Explicit `LARP_D3D_BG_WORK=1` keeps background work enabled,
-        // and `LARP_D3D_BG_WORK=0` disables it on any vendor.
+        // 3-6 cores mid-play. Explicit `LARP_D3D_BG_WORK=1` keeps background work enabled.
         // `fixed` asks for the mode beyond it: no recompilation of any kind, in the
         // background or on the thread that binds.
         let asked = std::env::var("LARP_D3D_BG_WORK").ok();
-        if disable_d3d_bg_work(nvidia, asked.as_deref()) {
+        if disable_d3d_bg_work(asked.as_deref()) {
             use windows::Win32::Graphics::Direct3D12::{
                 D3D12_BACKGROUND_PROCESSING_MODE_DISABLE_BACKGROUND_WORK,
                 D3D12_BACKGROUND_PROCESSING_MODE_DISABLE_PROFILING_BY_SYSTEM,
@@ -3531,6 +3442,7 @@ fn check_barrier_support(query: windows::core::Result<bool>) -> Result<(), Devic
              the layer requires",
         ),
         missing_barriers: true,
+        refused: None,
     })
 }
 
@@ -3686,31 +3598,6 @@ fn typed_for_queue(queue: usize, lists: &[Option<ID3D12CommandList>]) -> std::bo
         );
     }
     std::borrow::Cow::Owned(lists.iter().enumerate().filter(|(i, _)| !bad.contains(i)).map(|(_, l)| l.clone()).collect())
-}
-
-#[cfg(test)]
-mod xess_tearing_tests {
-    use super::*;
-
-    fn asked() -> bool {
-        true
-    }
-
-    fn not_asked() -> bool {
-        false
-    }
-
-    #[test]
-    fn xess_frame_generation_presents_without_tearing_unless_asked() {
-        let tear = DXGI_PRESENT_ALLOW_TEARING;
-        assert_eq!(unsynced_flags(tear, true, not_asked), DXGI_PRESENT(0));
-        assert_eq!(unsynced_flags(tear, true, asked), tear);
-        // Plain presents and DLSS frame generation keep their flags.
-        assert_eq!(unsynced_flags(tear, false, not_asked), tear);
-        assert_eq!(unsynced_flags(DXGI_PRESENT(0), false, asked), DXGI_PRESENT(0));
-        // A swap chain made without tearing asks nothing of the switch.
-        assert_eq!(unsynced_flags(DXGI_PRESENT(0), true, || unreachable!()), DXGI_PRESENT(0));
-    }
 }
 
 #[cfg(test)]
@@ -5239,8 +5126,7 @@ pub(crate) fn heap_kind(resource: &ID3D12Resource) -> String {
 /// on (`crate::aftermath`, a build with the `aftermath` feature), whose dump names the resource a faulting
 /// address lay in, alive or destroyed; or with `LARP_NAME_OBJECTS` set
 /// (in every build), for a report taken outside the program: the same dump
-/// through Nsight's crash-dump monitor (under vkd3d-proton the names reach
-/// the driver only with `debug_utils` in `VKD3D_CONFIG`).
+/// through Nsight's crash-dump monitor.
 /// `crate::aftermath::wanted`, in a build with the `aftermath` feature.
 fn aftermath_wanted() -> bool {
     #[cfg(feature = "aftermath")]
@@ -5652,16 +5538,9 @@ fn zeros_copy_source(host: &Host) -> Option<&'static ID3D12Resource> {
 /// rectangles, replay tables) is in the card's memory, mapped for the CPU
 /// to write, where the host has such heaps.
 ///
-/// Upload memory is where vkd3d-proton chooses: in the card's memory
-/// through the large BAR, within a budget of a sixteenth of the card, as
-/// long as nothing was ever made in a GPU upload heap; from the first such
-/// buffer on (the walks' page directory, `crate::memory`, or windows with
-/// [`crate::shadow`]'s mapped windows) every upload buffer made is in the
-/// PC's memory ("UPLOAD_HEAP memory will not use ReBar memory because the
-/// game has allocated memory from the GPU_UPLOAD_HEAP in the past",
-/// `libs/vkd3d/memory.c`), and every draw's constants are read over the
-/// bus. A buffer asked for in a GPU upload heap is in the card's memory
-/// whatever was made before. The CPU only writes scratch memory (fills at
+/// Upload memory is in the PC's memory, and every draw's constants would be
+/// read over the bus. A buffer asked for in a GPU upload heap is in the
+/// card's memory. The CPU only writes scratch memory (fills at
 /// submission, tables when recording); nothing reads it back.
 ///
 /// Scratch chunks made in the card's memory, and their bytes.
@@ -6197,7 +6076,6 @@ mod offlock_prep_tests {
     /// The spans a submission gathers from close-time summaries (with steps
     /// appended after the close, and lists repeated) are the spans a scan of
     /// the steps gathers, in the same order.
-    #[cfg(windows)]
     #[test]
     #[ignore = "requires an isolated D3D12 device and buffer registry"]
     fn prepped_spans_match_a_scan_of_the_steps() {
@@ -6781,8 +6659,7 @@ pub(crate) fn root_param_descriptor(
     }
 }
 
-/// Serializes and creates a root signature from `params` without relying on
-/// HLSL `[RootSignature(...)]`, which Wine's `vkd3d-shader` drops.
+/// Serializes and creates a root signature from `params`.
 pub(crate) fn root_signature_from_params(
     device: &ID3D12Device,
     params: &[D3D12_ROOT_PARAMETER],
@@ -7078,12 +6955,8 @@ impl HeapScatter {
 /// in several threads from cancelling out in the sum.
 /// Written with structured buffers of dwords, the root signature
 /// [`card_compare_root_signature`]'s, a group's hashes summed by its first
-/// thread from shared memory, no atomics there: the author's
-/// `ByteAddressBuffer`/`Load4` form and embedded root signature are not
-/// taken by Wine's own compiler (vkd3d-shader, `D3DCOMPILER_DLL=`); under Wine
-/// Microsoft's is loaded. Whether Wine's takes the shared memory and
-/// the group barrier is not checked. A compile failure turns copies in the
-/// card's memory off (`make_card_work`).
+/// thread from shared memory, no atomics there. A compile failure turns
+/// copies in the card's memory off (`make_card_work`).
 /// shortcut: the final mixing is not one-to-one, so a change in one thread's
 /// steps changes its hash before that mixing, not certainly after it.
 
@@ -7239,9 +7112,7 @@ pub(crate) fn inflight_gets_slot(k: u32, floor: u32, slots: u32) -> bool {
 /// slot (the landing repeats the test with the plan's `landed`), or
 /// [`INFLIGHT_NONE`].
 /// Written as [`CARD_COMPARE_WIDE`] is (structured buffers of dwords, the root
-/// signature [`card_fetch_root_signature`]'s), not as the author's
-/// `ByteAddressBuffer` form with an embedded root signature, which Wine's
-/// own compiler does not take.
+/// signature [`card_fetch_root_signature`]'s).
 pub(crate) const CARD_FETCH: &str = r#"
 #define SLOT 65552u
 #define NONE 0xffffffffu
@@ -10890,7 +10761,6 @@ fn boost_mmcss_games() -> MmcssGuard {
         GetCurrentThread, GetThreadPriority, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
     };
     if use_mmcss
-        && !on_wine()
         && let Some(fns) = avrt_fns()
     {
         let mut task_index = 0u32;
@@ -14519,13 +14389,10 @@ impl Host {
             if !flights.is_empty() {
                 // SAFETY: a plain query.
                 if unsafe { self.device.GetDeviceRemovedReason() }.is_err() {
-                    // A removed device's fences read as reached (vkd3d-proton
-                    // with its fault report and breadcrumbs off), so these are
+                    // A removed device's fences read as reached, so these are
                     // every flight the line held, the ones the card finished
                     // before the fault among them: which one it stood in is
-                    // not known here, so all are named. (With the fault
-                    // report on, fences stay blocked and the wait for the
-                    // first unfinished flight names it, [`wait_card`].)
+                    // not known here, so all are named.
                     say_flights(&flights, "landing at the removal", 3, true);
                     let runs: Vec<&HostList> = flights.iter().flat_map(|f| f.order.iter().map(|&i| f.lists[i].host())).collect();
                     fail_runs(
@@ -15043,7 +14910,7 @@ impl Host {
         static ON: OnceLock<bool> = OnceLock::new();
         *ON.get_or_init(|| {
             let setting = std::env::var("LARP_TILES_AFTER_COPIES").ok();
-            new_tiles_after_copies(self.is_amd(), setting.as_deref())
+            new_tiles_after_copies(setting.as_deref())
         })
     }
 
@@ -15054,8 +14921,8 @@ impl Host {
     /// flight ([`Host::behind_copies`], [`Host::graphics_send`]): a list
     /// that holds nothing of the tiles may still read or write them there.
     /// Even a new mapping can race a copy to another chunk of the same
-    /// resource (D3D12 message 1047). Order these on AMD by default, with
-    /// `LARP_TILES_AFTER_COPIES=0` or `1` overriding new mappings only.
+    /// resource (D3D12 message 1047): `LARP_TILES_AFTER_COPIES=1` orders
+    /// new mappings as well.
     /// Under the submission lock, publish prior copies before the graphics
     /// wait. Only after the mapping can a later copy wait on its tile fence.
     /// Every compute submission goes behind the send ([`Host::sends_signal`]).
@@ -16354,7 +16221,7 @@ impl Host {
                                     let notes = run.notes.lock().unwrap_or_else(|e| e.into_inner());
                                     tracing::warn!("  unfinished list {n}: {} commands, pipelines {pipelines:?}", notes.len());
                                     // (all of them: the one the card stopped in may be the
-                                    // list's first, as vkd3d-proton's breadcrumbs showed)
+                                    // list's first)
                                     for note in notes.iter().take(400) {
                                         tracing::warn!("  unfinished list {n} command: {}", note.0.chars().take(6000).collect::<String>());
                                     }
@@ -16534,7 +16401,6 @@ impl Host {
     /// none were recorded.
     fn removal_data(&self, runs: &[&HostList]) -> String {
         let Ok(dred) = self.device.cast::<ID3D12DeviceRemovedExtendedData1>() else {
-            // vkd3d-proton has only the settings, as stubs: no data.
             return if dred_hw_on() { "; no device-removed data from this D3D12".to_owned() } else { DRED_OFF.to_owned() };
         };
         let mut text = String::new();
@@ -19004,8 +18870,8 @@ impl HostList {
     /// in and their offset there, the host GPU address and the CPU pointer.
     ///
     /// The buffer is lent, not counted (no AddRef, and no Release when the
-    /// caller is done: a count every recording thread's binds changed
-    /// under vkd3d-proton). The list holds it until it is reset or released
+    /// caller is done: a count every recording thread's binds would
+    /// change). The list holds it until it is reset or released
     /// (`HostList::clear`: its chunks given back, its uploads let go), and
     /// that is done only with the list closed after its submissions ran,
     /// never while a recording call holds the list: within the caller's
@@ -20453,10 +20319,7 @@ fn unfinished_flights() {
 }
 
 /// Diagnostics: the rest of a wait for the card that already took long, in
-/// 1 s slices; a removed host device ends the run here. With vkd3d-proton's
-/// fault report or breadcrumbs on (`VKD3D_CONFIG=fault`, `breadcrumbs`) a
-/// removed device's fences stay where they were (its `command.c`,
-/// `d3d12_device_removed_unblocks_fences`), so the wait would never end.
+/// 1 s slices; a removed host device ends the run here.
 #[cfg(feature = "diagnostics")]
 fn wait_long(event: HANDLE, what: &str) {
     loop {
@@ -20581,44 +20444,15 @@ unsafe extern "system" {
     ) -> i32;
 }
 
-static WINE: OnceLock<bool> = OnceLock::new();
-
-/// Whether we run under Wine (ntdll exports `wine_get_version`).
-pub(crate) fn on_wine() -> bool {
-    *WINE.get_or_init(|| {
-        use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
-        // SAFETY: plain lookups in ntdll, always loaded.
-        unsafe {
-            let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
-            !ntdll.is_null() && GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()).is_some()
-        }
-    })
-}
-
 /// Copies host memory into title memory after a submission (what shaders
 /// wrote), leaving pages that are not mapped alone. Whether every byte was
 /// written: if not, a 4 KiB piece or more was not (others may have been).
 pub(crate) fn write_mapped(dst: *mut u8, src: *const u8, len: usize) -> bool {
-    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
-    // Under Wine, writes into our own process (`NtWriteVirtualMemory`,
-    // `WriteProcessMemory`) are wineserver requests, thousands a second
-    // in gameplay behind one busy server thread; a read of our own process
-    // is copied in place, and checks that its destination is writable
-    // first. So there the write is a read from the host copy into the
-    // title page.
-    let wine = on_wine();
     let write = |at: usize, n: usize| {
         let from = src.wrapping_add(at - dst as usize);
         let mut done = 0;
-        if wine {
-            // SAFETY: the source is our mapped host copy; Wine checks the
-            // destination before it copies.
-            return unsafe {
-                ReadProcessMemory(GetCurrentProcess(), from.cast(), at as _, n, &mut done) != 0
-            };
-        }
-        // Elsewhere with the kernel's own call (`NtWriteVirtualMemory`) and
+        // With the kernel's own call (`NtWriteVirtualMemory`) and
         // not `WriteProcessMemory`, which first asks what the pages are (as
         // `VirtualQuery` does: about 2 ms a call in the title's big pools,
         // see [`copy_mapped`]): putting back what shaders wrote cost
@@ -20821,7 +20655,7 @@ fn plain_buffers(raw: Option<&str>) -> u32 {
 }
 
 fn buffers() -> u32 {
-    if !crate::xefg::on() && crate::streamline::owns_swap_chain() {
+    if crate::streamline::owns_swap_chain() {
         crate::streamline::buffers()
     } else {
         static COUNT: OnceLock<u32> = OnceLock::new();
@@ -20842,8 +20676,8 @@ fn paced_in_flight_with(
     (asked > MIN_BUFFERS).then(|| (asked - MIN_BUFFERS) as usize)
 }
 
-fn paced_in_flight(streamline: bool, xefg: bool) -> Option<usize> {
-    let fg_off = !xefg && crate::dlssfg::generated_each() == 0;
+fn paced_in_flight(streamline: bool) -> Option<usize> {
+    let fg_off = crate::dlssfg::generated_each() == 0;
     paced_in_flight_with(streamline, fg_off, crate::reflex::presenting_frame(), buffers)
 }
 
@@ -20898,7 +20732,7 @@ pub(crate) fn vsync_requested() -> bool {
 }
 
 /// Resolved `(sync_interval, flags)` for `IDXGISwapChain::Present`.
-/// When `LARP_VSYNC=1`, uses `Present(1, 0)` on plain/FSR/XeSS paths and on
+/// When `LARP_VSYNC=1`, uses `Present(1, 0)` on plain paths and on
 /// Streamline DLSS-G when `is_vsync_support_available` is supported (falling
 /// back to `Present(0, 0)` if Streamline explicitly reports VSync unsupported).
 pub(crate) fn present_params() -> (u32, DXGI_PRESENT) {
@@ -20918,35 +20752,7 @@ pub(crate) fn present_params() -> (u32, DXGI_PRESENT) {
         }
         return (1, DXGI_PRESENT(0));
     }
-    (0, unsynced_flags(present_flags(), crate::xefg::presents(), xess_tears))
-}
-
-/// The flags of a present at interval 0 when Intel's swap chain presents
-/// (`xefg`): without `ALLOW_TEARING` unless `LARP_XESS_ALLOW_TEARING` asks
-/// for it (`xess_tears`). Intel's proxy shows its generated frames with the
-/// flags of the title's present, and with `ALLOW_TEARING` they flip mid-scan
-/// (a tear line through the picture where DLSS frame generation shows none);
-/// without it the flip model shows each at a refresh, newest first, still
-/// without the latency of VSync. Elsewhere `tearing` ([`present_flags`]).
-fn unsynced_flags(tearing: DXGI_PRESENT, xefg: bool, xess_tears: fn() -> bool) -> DXGI_PRESENT {
-    if xefg && tearing != DXGI_PRESENT(0) && !xess_tears() { DXGI_PRESENT(0) } else { tearing }
-}
-
-/// `LARP_XESS_ALLOW_TEARING=1|on|true`: XeSS frame generation's presents at
-/// interval 0 tear as plain presents do ([`unsynced_flags`]). Read once.
-fn xess_tears() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = std::env::var("LARP_XESS_ALLOW_TEARING")
-            .ok()
-            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"));
-        tracing::info!(
-            on,
-            "XeSS frame generation: presents without VSync {} (LARP_XESS_ALLOW_TEARING)",
-            if on { "tear (ALLOW_TEARING)" } else { "flip at a refresh, without tearing" }
-        );
-        on
-    })
+    (0, present_flags())
 }
 
 /// Bumped on display/DPI/window-position changes so the cached monitor refresh
@@ -21076,7 +20882,7 @@ fn present_vblanks(hwnd: HWND, swap_chain: &IDXGISwapChain3, flags: DXGI_PRESENT
     let presenting = vblanks::Presenting {
         vsync: vsync_requested(),
         tearing: (flags.0 & DXGI_PRESENT_ALLOW_TEARING.0) != 0,
-        generating: generating || crate::dlssfg::generated_each() != 0 || crate::xefg::on(),
+        generating: generating || crate::dlssfg::generated_each() != 0,
         warping: crate::framewarp::active(),
         cap_pacing: true,
     };
@@ -21927,32 +21733,16 @@ impl Host {
         let enhanced = crate::dlss::nr::present(self, shown, size, format);
         let shown = enhanced.as_deref().unwrap_or(shown);
         let texture = &shown.texture;
-        // Frame generation shows the frame itself, behind the frames it
-        // generates before it, unless the frame is read back at once.
         let shot = crate::capture::take_shot();
         let read_now = shot.is_some() || crate::capture::wanted(frame) || crate::capture::listed(frame);
         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
-        let xefg = crate::xefg::presents();
         // Synchronize FG-active barrier safety gate (zero-cost relaxed atomic on Native 4K)
         // and pre-UI hudless capture interest between frames.
-        crate::perf_flags::set_fg_active(xefg || crate::dlssfg::generated_each() != 0);
+        crate::perf_flags::set_fg_active(crate::dlssfg::generated_each() != 0);
         crate::hudless::update_wanted();
         let dlssfg_t0 = std::time::Instant::now();
-        let dlssfg_presented = !xefg && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now);
+        crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now);
         note_hitch_us(HITCH_DLSSFG, dlssfg_t0.elapsed().as_micros() as u64);
-        if dlssfg_presented {
-            crate::frame::hold_to_vblanks(None);
-            p.meter.frame(p.hwnd);
-            if crate::pacing::active() {
-                crate::pacing::outputrate::on_tick();
-                crate::pacing::update_frame_cap(
-                    crate::dlssfg::generated_each(),
-                    xefg,
-                    u64::try_from(crate::frame::paced_interval().as_nanos()).unwrap_or(u64::MAX),
-                );
-            }
-            return Some(false);
-        }
         // SAFETY: our swap chain, list and a live source texture.
         unsafe {
             let index = p.swap_chain.GetCurrentBackBufferIndex();
@@ -22001,7 +21791,7 @@ impl Host {
             // scene before `planes::record` and `overlay::record` composite the
             // HUD/UI unwarped on top.
             let sl_warped = crate::dlssfg::take_streamline_warped();
-            let direct_warped = if sl_warped.is_none() && !xefg && crate::framewarp::active() {
+            let direct_warped = if sl_warped.is_none() && crate::framewarp::active() {
                 crate::dlssfg::take_for_framewarp().and_then(|fw_in| {
                     let mut work = crate::framewarp::WarpWork::default();
                     let target = crate::framewarp::record_warp(
@@ -22035,21 +21825,6 @@ impl Host {
             list.CopyResource(&back, copy_src);
             if let Some(ref w) = sl_warped {
                 copy.hold(Box::new(w.clone()));
-            }
-            let mut apart = None;
-            if xefg {
-                // A picture with the interface in it (a 4K output): the copy made
-                // in front of that draw is given (`crate::hudless`), or the
-                // interface would be moved with the scene.
-                let before = if drawn { None } else { crate::hudless::take_for_frame(texture, [width, height], format) };
-                let (scene, scene_state) = match before.as_deref() {
-                    Some(before) => (before, D3D12_RESOURCE_STATE_COPY_DEST),
-                    None => (texture, D3D12_RESOURCE_STATE_COPY_SOURCE),
-                };
-                if let Some(inputs) = crate::xefg::tag(list, scene, scene_state, [width, height]) {
-                    copy.hold(Box::new(inputs));
-                }
-                apart = before;
             }
             if drawn {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -22122,35 +21897,25 @@ impl Host {
                 // Until the list that copies from it has run.
                 retire(panel);
             }
-            if let Some(before) = apart {
-                // Likewise, and no longer: one of a few textures used in turn. The
-                // list itself would keep it until it is recorded again, and one
-                // that a hitch added may lie idle for good.
-                retire(before);
-            }
             if let Some((buffer, footprint)) = capture {
                 crate::capture::save_read_back(frame, shot, &buffer, &footprint);
             }
             {
                 let _zone = larp_tracy::zone!("swap chain Present");
                 let called = std::time::Instant::now();
-                let streamline = !xefg && crate::streamline::owns_swap_chain();
-                let paced = paced_in_flight(streamline, xefg);
+                let streamline = crate::streamline::owns_swap_chain();
+                let paced = paced_in_flight(streamline);
                 match paced {
                     Some(most) => pace_presents(&mut p.paced, most),
                     None => p.paced.clear(),
                 }
-                #[cfg(windows)]
                 leave_dxgi_fullscreen(&p.swap_chain);
-                if xefg {
-                    crate::xefg::before_present();
-                }
                 let (base_sync, flags) = present_params();
                 let held = present_vblanks(
                     p.hwnd,
                     &p.swap_chain,
                     flags,
-                    xefg || (streamline && crate::dlssfg::dlss_wanted()),
+                    streamline && crate::dlssfg::dlss_wanted(),
                 );
                 let sync_interval = vblanks::effective_sync(base_sync, held);
                 if sync_interval != 0 {
@@ -22162,9 +21927,6 @@ impl Host {
                 crate::shown::title_presented();
                 note_hitch_us(HITCH_PRESENT, present_us);
                 crate::tickhold::blocked(crate::reflex::presenting_frame(), present_us);
-                if xefg {
-                    crate::xefg::after_present();
-                }
                 vblanks::drain_swap_chain(&p.swap_chain, held);
                 if flown != 0 {
                     present_ahead(flown, air, called.elapsed());
@@ -22178,7 +21940,6 @@ impl Host {
                 crate::pacing::outputrate::on_tick();
                 crate::pacing::update_frame_cap(
                     crate::dlssfg::generated_each(),
-                    xefg,
                     u64::try_from(crate::frame::paced_interval().as_nanos()).unwrap_or(u64::MAX),
                 );
             }
@@ -22240,14 +22001,12 @@ impl Host {
             let mut factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
             // Adapted from readmet3xt-lab/Beer-by-Foxhound b001b2f (GPL-3.0-or-later).
             // Streamline's proxy may accept the association without forwarding it.
-            #[cfg(windows)]
             let plain = factory.clone();
-            // Intel's XeSS frame generation swap chain when requested (`LARP_XESS_FG=2..4`);
-            // otherwise Streamline's factory proxy, else our plain swap chain.
-            if !crate::xefg::on() && crate::streamline::takes_swap_chain() {
-                if let Some(proxy) = crate::streamline::upgrade_factory(&factory) {
-                    factory = proxy;
-                }
+            // Streamline's factory proxy, else our plain swap chain.
+            if crate::streamline::takes_swap_chain()
+                && let Some(proxy) = crate::streamline::upgrade_factory(&factory)
+            {
+                factory = proxy;
             }
             // Presents that the screen's refresh does not hold, where the
             // system has them ([`TEARING`]).
@@ -22298,15 +22057,9 @@ impl Host {
                 Flags: swap_chain_flags().0 as u32,
                 ..Default::default()
             };
-            let swap_chain = if let Some(intel) =
-                crate::xefg::swap_chain(&factory, &self.device, &self.queues[crate::queues::GRAPHICS], hwnd, &desc)
-            {
-                intel
-            } else {
-                factory
-                    .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
-                    .cast::<IDXGISwapChain3>()?
-            };
+            let swap_chain = factory
+                .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
+                .cast::<IDXGISwapChain3>()?;
             crate::hdr::apply_swap_chain(&swap_chain, format);
             crate::shown::watch(&swap_chain);
             self.tag_back_buffers(&swap_chain);
@@ -22319,19 +22072,10 @@ impl Host {
             if let Err(e) = factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER) {
                 tracing::warn!(error = %e, "window: could not disable Alt+Enter on the swap chain factory");
             }
-            #[cfg(windows)]
             if plain.as_raw() != factory.as_raw()
                 && let Err(e) = plain.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER)
             {
                 tracing::warn!(error = %e, "window: could not disable Alt+Enter on the system DXGI factory");
-            }
-            // XeSS creates its own swap chain and can have a separate parent.
-            if crate::xefg::on()
-                && let Ok(parent) = swap_chain.GetParent::<IDXGIFactory1>()
-                && parent.as_raw() != factory.as_raw()
-                && let Err(e) = parent.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER)
-            {
-                tracing::warn!(error = %e, "window: could not disable Alt+Enter on the swap chain parent");
             }
             SWAPCHAIN_SIZE.store(
                 (u64::from(width) << 32) | u64::from(height),
@@ -22678,10 +22422,8 @@ pub(crate) fn shown_dpi() -> Option<(u32, u32)> {
 
 // The window thread only requests a check. Keep DXGI calls on the presenter
 // thread, with just one relaxed load on frames without window events.
-#[cfg(windows)]
 static CHECK_FULLSCREEN: AtomicBool = AtomicBool::new(false);
 
-#[cfg(windows)]
 fn exclusive_after_event(pending: &AtomicBool, query: impl FnOnce() -> Option<bool>) -> bool {
     if !pending.load(Ordering::Relaxed) {
         return false;
@@ -22690,7 +22432,6 @@ fn exclusive_after_event(pending: &AtomicBool, query: impl FnOnce() -> Option<bo
     query() == Some(true)
 }
 
-#[cfg(windows)]
 fn leave_dxgi_fullscreen(swap_chain: &IDXGISwapChain3) {
     let exclusive = exclusive_after_event(&CHECK_FULLSCREEN, || {
         let mut full = windows::core::BOOL(0);
@@ -22801,13 +22542,6 @@ impl Host {
             self.log_video_memory("right after that change");
         }
         Some([own.Budget, own.CurrentUsage, shared.Budget, shared.CurrentUsage])
-    }
-
-    /// Whether the host adapter is an AMD one (VendorId 0x1002): the alias
-    /// pool's tiled copies are measured on other cards so far
-    /// (larpcity/larp#5693).
-    pub(crate) fn is_amd(&self) -> bool {
-        larp_shader::emit::host_is_amd()
     }
 
     /// The host adapter's dedicated video memory in bytes (its physical
@@ -23716,7 +23450,6 @@ pub fn disable_ime(hwnd: *mut std::ffi::c_void) {
 /// generation (made for the picture's size) is told anything.
 pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lparam: isize) -> bool {
     let shown = SHOWN_IN.load(Ordering::Acquire);
-    #[cfg(windows)]
     if shown != 0 && hwnd as usize == shown {
         match message {
             WM_ACTIVATE => {
@@ -24011,17 +23744,13 @@ struct Borderless {
     /// the monitor (DWM composes it anyway when it cannot scale it in
     /// hardware) turns it on.
     composed: bool,
-    /// Running under Wine ([`on_wine`]).
-    wine: bool,
 }
 
 impl Borderless {
     /// Whether the window stays a pixel short of its monitor (and topmost)
-    /// so that DWM keeps it in Composed Flip. Never under Wine: there is no
-    /// DWM, and winex11 marks a window full-screen (`_NET_WM_STATE_FULLSCREEN`)
-    /// only if it covers its whole monitor.
+    /// so that DWM keeps it in Composed Flip.
     fn stays_short(self) -> bool {
-        !self.exact && !self.wine && self.composed
+        !self.exact && self.composed
     }
 }
 
@@ -24165,11 +23894,9 @@ fn fit_borderless(hwnd: HWND) -> Option<Fit> {
                 .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
         };
         let composed = env_on("LARP_BORDERLESS_COMPOSED");
-        let wine = on_wine();
         let short = Borderless {
             exact: env_on("LARP_BORDERLESS_EXACT"),
             composed,
-            wine,
         }
         .stays_short();
         let m = monitor.rcMonitor;
@@ -24177,9 +23904,7 @@ fn fit_borderless(hwnd: HWND) -> Option<Fit> {
         let mh = m.bottom - m.top;
         let packed = SWAPCHAIN_SIZE.load(Ordering::Acquire);
         let (sw, sh) = ((packed >> 32) as u32, packed as u32);
-        // Under Wine, winex11 makes a window full-screen only if it covers its
-        // whole monitor; a smaller window over a second one is not that.
-        let (ox, oy, fit_w, fit_h) = if wine || env_on("LARP_BORDERLESS_STRETCH") {
+        let (ox, oy, fit_w, fit_h) = if env_on("LARP_BORDERLESS_STRETCH") {
             (0, 0, mw, mh)
         } else {
             fit_aspect(mw, mh, sw, sh)
@@ -24534,9 +24259,7 @@ static TWIN_SKIP_CLEAN_PROVED: AtomicU64 = AtomicU64::new(0);
 /// its twins, and ahead of the pass that draws a depth plane's twin into
 /// the plane, are recorded in as few `ResourceBarrier` calls as their
 /// order allows ([`HostList::record_carried`]), where each was a call of
-/// its own. Under vkd3d-proton each call is a pipeline barrier of its own
-/// (`d3d12_command_list_ResourceBarrier` ends its batch at the call's end),
-/// and on the card each may wait for the work ahead of it to drain and
+/// its own. On the card each call may wait for the work ahead of it to drain and
 /// flush caches again.
 ///
 /// What joins (one call each, in order):
@@ -26116,7 +25839,6 @@ mod lazy_touch_and_submit_tests {
         assert_eq!(fast, slow);
     }
 
-    #[cfg(target_arch = "x86_64")]
     #[test]
     fn a_run_of_fills_copies_each_and_ends_at_one_it_cannot_make() {
         const VIEW: usize = 64 << 10;
@@ -26365,7 +26087,6 @@ mod in_air_seqlock_tests {
 mod prelude_sends_tests {
     use super::{plain_buffers, prepend_batch, split_sends, submission_marks};
 
-    #[cfg(windows)]
     #[test]
     #[ignore = "requires an isolated D3D12 adapter"]
     fn upload_barrier_and_readback_share_one_native_recording() {
@@ -26560,7 +26281,6 @@ mod borderless_tests {
         startup_borderless,
     };
 
-    #[cfg(windows)]
     #[test]
     fn dxgi_recovery_queries_once_per_event_and_requires_exclusive_mode() {
         use super::{AtomicBool, Ordering, exclusive_after_event};
@@ -26596,16 +26316,9 @@ mod borderless_tests {
 
     #[test]
     fn windows_keeps_a_pixel_off_only_for_composed_flip() {
-        assert!(Borderless { exact: false, composed: true, wine: false }.stays_short());
-        assert!(!Borderless { exact: false, composed: false, wine: false }.stays_short());
-        assert!(!Borderless { exact: true, composed: true, wine: false }.stays_short());
-    }
-
-    #[test]
-    fn wine_covers_its_monitor_exactly() {
-        assert!(!Borderless { exact: false, composed: true, wine: true }.stays_short());
-        assert!(!Borderless { exact: false, composed: false, wine: true }.stays_short());
-        assert!(!Borderless { exact: true, composed: true, wine: true }.stays_short());
+        assert!(Borderless { exact: false, composed: true }.stays_short());
+        assert!(!Borderless { exact: false, composed: false }.stays_short());
+        assert!(!Borderless { exact: true, composed: true }.stays_short());
     }
 
     #[test]
@@ -26850,7 +26563,6 @@ mod removal_report_tests {
         assert_eq!(next, Ok(Some(2)));
     }
 
-    #[cfg(windows)]
     #[test]
     #[ignore = "requires an isolated D3D12 device and buffer registry"]
     fn deferred_gpu_write_tracks_only_this_recording() {
@@ -26880,7 +26592,6 @@ mod removal_report_tests {
         crate::shadow::unregister(1, base as u64);
     }
 
-    #[cfg(windows)]
     #[test]
     #[ignore = "requires an isolated D3D12 device and registered upload object"]
     fn private_constant_and_padded_srv_copies_preserve_twin_sync() {
@@ -26909,7 +26620,6 @@ mod removal_report_tests {
         });
     }
 
-    #[cfg(windows)]
     #[test]
     #[ignore = "requires an isolated D3D12 device and registered upload object"]
     fn padded_reread_after_declared_gpu_write_allocates_a_new_snapshot() {
@@ -27238,7 +26948,6 @@ impl Reporter {
     }
 
     fn work(&self) {
-        #[cfg(windows)]
         let _thread = ReportThread::enter();
         while let Some(job) = self.next() {
             job(self.lost.swap(0, Ordering::Relaxed), &self.aborted);
@@ -27310,12 +27019,10 @@ fn lost_reports_line(lost: u64) {
     }
 }
 
-#[cfg(windows)]
 struct ReportThread {
     uninit: Option<unsafe extern "system" fn()>,
 }
 
-#[cfg(windows)]
 impl ReportThread {
     fn enter() -> Self {
         use windows_sys::Win32::System::LibraryLoader::{
@@ -27352,7 +27059,6 @@ impl ReportThread {
     }
 }
 
-#[cfg(windows)]
 impl Drop for ReportThread {
     fn drop(&mut self) {
         if let Some(uninit) = self.uninit {
@@ -28028,14 +27734,12 @@ mod plane_ring_tests {
     }
 
     #[test]
-    fn copy_drains_join_behind_a_barrier_except_on_amd() {
-        assert!(copy_barriers_for(false, None));
-        assert!(!copy_barriers_for(true, None));
-        assert!(!copy_barriers_for(true, Some("auto")));
-        assert!(copy_barriers_for(true, Some(" 1 ")));
-        assert!(copy_barriers_for(true, Some("on")));
-        assert!(!copy_barriers_for(false, Some("0")));
-        assert!(!copy_barriers_for(false, Some("off")));
+    fn copy_drains_join_behind_a_barrier_unless_turned_off() {
+        for on in [None, Some("auto"), Some(" 1 "), Some("on")] {
+            assert!(copy_barriers_for(on));
+        }
+        assert!(!copy_barriers_for(Some("0")));
+        assert!(!copy_barriers_for(Some("off")));
         let group = copy_phase_barrier_group(&COPY_PHASE_BARRIER);
         assert_eq!(group.Type, D3D12_BARRIER_TYPE_GLOBAL);
         assert_eq!(group.NumBarriers, 1);

@@ -43,7 +43,6 @@ enum ModEvent {
     Summary { loaded: usize, failed: usize, disabled: usize },
 }
 
-#[cfg(windows)]
 fn load_library(path: &Path) -> Result<(), u32> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
@@ -60,11 +59,6 @@ fn load_library(path: &Path) -> Result<(), u32> {
     } else {
         Ok(())
     }
-}
-
-#[cfg(not(windows))]
-fn load_library(_path: &Path) -> Result<(), u32> {
-    Err(0)
 }
 
 fn has_ext(path: &Path, ext: &str) -> bool {

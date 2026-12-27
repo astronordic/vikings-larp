@@ -85,30 +85,6 @@ fn field_shader_compiles() {
     host::compile(SOURCE, s!("main"), s!("cs_5_1")).expect("distortion shader");
 }
 
-fn nvidia_device() -> windows::core::Result<ID3D12Device> {
-    use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
-    use windows::Win32::Graphics::Dxgi::*;
-
-    // SAFETY: DXGI supplies live adapters. Create a standalone device without
-    // host initialization, profile updates, NGX or Streamline.
-    unsafe {
-        let factory = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?;
-        for i in 0.. {
-            let adapter = factory.EnumAdapters1(i)?;
-            let desc = adapter.GetDesc1()?;
-            if desc.VendorId != 0x10de || desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
-                continue;
-            }
-            let name = String::from_utf16_lossy(&desc.Description);
-            eprintln!("distortion test on {}", name.trim_end_matches('\0'));
-            let mut device = None;
-            D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device)?;
-            return device.ok_or_else(windows::core::Error::empty);
-        }
-    }
-    unreachable!()
-}
-
 fn half(bits: u16) -> f64 {
     let sign = if bits & 0x8000 == 0 { 1.0 } else { -1.0 };
     let mantissa = f64::from(bits & 0x3ff);
@@ -124,7 +100,7 @@ fn half(bits: u16) -> f64 {
 fn gpu_rotation_and_identity_match_reference() -> windows::core::Result<()> {
     use windows::core::Interface;
 
-    let device = nvidia_device()?;
+    let device = host::test_device()?;
     let mut slot = None;
     Field::ensure(&mut slot, &device, [65, 37]).expect("field creation");
     let field = slot.unwrap();

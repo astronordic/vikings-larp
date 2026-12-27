@@ -19,7 +19,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
-use crate::{config::Config, process::command};
+use crate::{config::Config, hardware, process::command};
 
 include!(concat!(env!("OUT_DIR"), "/shipped_shaders.rs"));
 
@@ -131,7 +131,6 @@ fn run(program: &str, args: &[&str], limit: Duration) -> Option<String> {
 }
 
 /// Where Windows keeps its programs. A name alone could start one from the launcher's own folder.
-#[cfg(windows)]
 fn system_folder() -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     let mut buffer = [0u16; 260];
@@ -139,11 +138,6 @@ fn system_folder() -> Option<PathBuf> {
     let length = unsafe { windows::Win32::System::SystemInformation::GetSystemDirectoryW(Some(&mut buffer)) };
     let path = buffer.get(..length as usize).filter(|path| !path.is_empty())?;
     Some(std::ffi::OsString::from_wide(path).into())
-}
-
-#[cfg(not(windows))]
-fn system_folder() -> Option<PathBuf> {
-    None
 }
 
 /// Events of WHEA-Logger about the processor or the memory: a fatal machine check (18), a corrected
@@ -250,66 +244,41 @@ struct Facts {
     pcie_lanes: Option<(u32, u32)>,
     /// Hardware (non-software) adapters.
     adapters: usize,
+    wine: bool,
     ram_gb: f64,
 }
 
-#[cfg(windows)]
 fn facts() -> Facts {
     use windows::Win32::{
-        Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIFactory6, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE},
+        Graphics::Dxgi::IDXGIDevice,
         System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
     };
     use windows::core::Interface;
-    let mut facts = Facts::default();
-    // SAFETY: plain DXGI queries; the descriptors are filled by DXGI.
-    unsafe {
-        if let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() {
-            let mut adapters: Vec<IDXGIAdapter1> = Vec::new();
-            if let Ok(f6) = factory.cast::<IDXGIFactory6>() {
-                let mut i = 0;
-                while let Ok(a) = f6.EnumAdapterByGpuPreference::<IDXGIAdapter1>(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE) {
-                    adapters.push(a);
-                    i += 1;
-                }
-            } else {
-                let mut i = 0;
-                while let Ok(a) = factory.EnumAdapters1(i) {
-                    adapters.push(a);
-                    i += 1;
-                }
-            }
-            let hardware: Vec<_> = adapters
-                .into_iter()
-                .filter_map(|a| a.GetDesc1().ok().map(|d| (a, d)))
-                .filter(|(_, d)| d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0)
-                // Real GPUs only: virtual display adapters (Parsec, remote
-                // desktop) have no video memory and are no choice for a game.
-                .filter(|(_, d)| d.DedicatedVideoMemory > 0 || matches!(d.VendorId, 0x10de | 0x1002 | 0x8086))
-                .collect();
-            facts.adapters = hardware.len();
-            if let Some((adapter, desc)) = hardware.first() {
-                facts.gpu = String::from_utf16_lossy(&desc.Description).trim_end_matches('\0').to_owned();
-                facts.vendor = desc.VendorId;
-                facts.vram_gb = desc.DedicatedVideoMemory as f64 / (1u64 << 30) as f64;
-                facts.pcie_lanes = pcie_lanes(desc.VendorId, desc.DeviceId, desc.SubSysId);
-                if desc.VendorId == 0x10de {
-                    if let Ok(umd) = adapter.CheckInterfaceSupport(&IDXGIDevice::IID) {
-                        facts.nvidia_driver = Some(nvidia_version(umd as u64));
-                    }
-                }
-            }
+    let mut facts = Facts { wine: hardware::on_wine(), ..Default::default() };
+    let cards = hardware::cards();
+    facts.adapters = cards.len();
+    if let Some((adapter, desc)) = hardware::pick(&cards) {
+        facts.gpu = hardware::name(desc);
+        facts.vendor = desc.VendorId;
+        facts.vram_gb = desc.DedicatedVideoMemory as f64 / (1u64 << 30) as f64;
+        facts.pcie_lanes = pcie_lanes(desc.VendorId, desc.DeviceId, desc.SubSysId);
+        // SAFETY: a plain query of the adapter.
+        if desc.VendorId == hardware::NVIDIA
+            && let Ok(umd) = unsafe { adapter.CheckInterfaceSupport(&IDXGIDevice::IID) }
+        {
+            facts.nvidia_driver = Some(nvidia_version(umd as u64));
         }
-        let mut memory = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
-        if GlobalMemoryStatusEx(&mut memory).is_ok() {
-            facts.ram_gb = memory.ullTotalPhys as f64 / (1u64 << 30) as f64;
-        }
+    }
+    let mut memory = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: the writable buffer has the size recorded in dwLength.
+    if unsafe { GlobalMemoryStatusEx(&mut memory) }.is_ok() {
+        facts.ram_gb = memory.ullTotalPhys as f64 / (1u64 << 30) as f64;
     }
     facts
 }
 
 /// PCIe lanes in use and available for the card with these PCI ids; `None`
 /// when Windows does not say, or has several such cards that differ.
-#[cfg(windows)]
 fn pcie_lanes(vendor: u32, device: u32, subsystem: u32) -> Option<(u32, u32)> {
     use windows::Win32::{
         Devices::{
@@ -356,11 +325,6 @@ fn pcie_lanes(vendor: u32, device: u32, subsystem: u32) -> Option<(u32, u32)> {
     });
     let first = found.next()??;
     found.all(|other| other == Some(first)).then_some(first)
-}
-
-#[cfg(not(windows))]
-fn facts() -> Facts {
-    Facts::default()
 }
 
 /// NVIDIA's version from the user-mode driver version `a.b.c.d` (e.g.
@@ -554,19 +518,17 @@ fn check_pagefile(facts: &Facts) -> Check {
 
 fn check_gpu(facts: &Facts) -> Check {
     let title = "Graphics card";
+    if facts.wine {
+        return Check::new("gpu", title, Status::Bad, hardware::REQUIREMENT);
+    }
     if facts.gpu.is_empty() {
         return Check::new("gpu", title, Status::Info, "Could not be read.");
     }
     let vram = format!("{} · {:.0} GB VRAM", facts.gpu, facts.vram_gb);
-    match facts.vendor {
-        0x10de => Check::new("gpu", title, Status::Ok, vram),
-        0x1002 => Check::new(
-            "gpu",
-            title,
-            Status::Warn,
-            format!("{vram}. vikings-larp is tuned and tested on NVIDIA only; AMD cards often crash in the shader compiler."),
-        ),
-        _ => Check::new("gpu", title, Status::Warn, format!("{vram}. vikings-larp is tuned and tested on NVIDIA only.")),
+    if facts.vendor == hardware::NVIDIA {
+        Check::new("gpu", title, Status::Ok, vram)
+    } else {
+        Check::new("gpu", title, Status::Bad, format!("{vram}. {}", hardware::REQUIREMENT))
     }
 }
 
@@ -631,7 +593,7 @@ fn check_preset(facts: &Facts, console: &str, texture: &str) -> Option<Check> {
 }
 
 fn check_nvprofile(facts: &Facts, exe: &Path, root: &Path) -> Option<Check> {
-    if facts.vendor != 0x10de || !exe.is_file() {
+    if facts.vendor != hardware::NVIDIA || !exe.is_file() {
         return None;
     }
     let title = "NVIDIA shader cache profile";
@@ -667,7 +629,7 @@ fn check_gpu_preference(facts: &Facts, exe: &Path) -> Option<Check> {
 }
 
 fn check_hags(facts: &Facts) -> Option<Check> {
-    if facts.vendor != 0x10de {
+    if facts.vendor != hardware::NVIDIA {
         return None;
     }
     let title = "Hardware-accelerated GPU scheduling";
@@ -1086,13 +1048,10 @@ const SIDECARS: &[(&str, &[u8])] = bundled_sidecars!(
 );
 
 fn unlinked_metadata(path: &Path) -> Option<fs::Metadata> {
+    use std::os::windows::fs::MetadataExt;
     let meta = fs::symlink_metadata(path).ok()?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x400 != 0 {
-            return None; // Includes directory junctions.
-        }
+    if meta.file_attributes() & 0x400 != 0 {
+        return None; // Includes directory junctions.
     }
     (!meta.is_symlink()).then_some(meta)
 }
@@ -1484,7 +1443,6 @@ fn check_overlays(procs: &[String]) -> Option<Check> {
     })
 }
 
-#[cfg(windows)]
 fn free_gb(path: &Path) -> Option<f64> {
     use windows::{Win32::Storage::FileSystem::GetDiskFreeSpaceExW, core::HSTRING};
     // The folder may not be there yet: its nearest parent is on the same drive.
@@ -1493,11 +1451,6 @@ fn free_gb(path: &Path) -> Option<f64> {
     // SAFETY: the path is null-terminated and lives for the call, which fills `free`.
     unsafe { GetDiskFreeSpaceExW(&HSTRING::from(folder.as_os_str()), None, None, Some(&mut free)) }.ok()?;
     Some(free as f64 / (1u64 << 30) as f64)
-}
-
-#[cfg(not(windows))]
-fn free_gb(_path: &Path) -> Option<f64> {
-    None
 }
 
 fn check_memory(facts: &Facts, cache_dir: &Path) -> Check {
@@ -1571,18 +1524,12 @@ fn parse_modules(table: &[u8]) -> Option<Vec<Module>> {
     Some(modules)
 }
 
-#[cfg(windows)]
 fn memory_modules() -> Option<Vec<Module>> {
     use windows::Win32::System::SystemInformation::{GetSystemFirmwareTable, RSMB};
     // SAFETY: the first call asks for the size only; the second fills at most the buffer.
     let mut table = vec![0u8; unsafe { GetSystemFirmwareTable(RSMB, 0, None) } as usize];
     let written = unsafe { GetSystemFirmwareTable(RSMB, 0, Some(&mut table)) } as usize;
     parse_modules(table.get(..written)?)
-}
-
-#[cfg(not(windows))]
-fn memory_modules() -> Option<Vec<Module>> {
-    None
 }
 
 /// The memory channel `text` names (`DIMM_A1`, `ChannelA-DIMM0`, `P0 CHANNEL A`), with all before it.
@@ -1879,6 +1826,20 @@ mod tests {
     }
 
     #[test]
+    fn a_pc_without_an_nvidia_card_gets_an_error() {
+        let check = |vendor, wine| check_gpu(&Facts { gpu: "Card".into(), vendor, vram_gb: 8.0, wine, ..Default::default() });
+        assert_eq!(check(hardware::NVIDIA, false).status, Status::Ok);
+        for (vendor, wine) in [(0x1002, false), (0x8086, false), (hardware::NVIDIA, true)] {
+            let check = check(vendor, wine);
+            assert_eq!(check.status, Status::Bad, "{vendor:#x} {wine}");
+            assert!(check.detail.ends_with(hardware::REQUIREMENT), "{}", check.detail);
+            crate::assert_translated(&check.detail.replace("Card · 8", "{0} · {1}"));
+        }
+        // Not read is no reason to say that the PC cannot run the game.
+        assert_eq!(check_gpu(&Facts::default()).status, Status::Info);
+    }
+
+    #[test]
     fn a_card_on_few_lanes_gets_a_warning() {
         let check = |lanes| check_pcie(&Facts { pcie_lanes: lanes, ..Default::default() });
         for lanes in [(16, 16), (8, 16), (8, 8), (4, 4)] {
@@ -1933,7 +1894,6 @@ mod tests {
         assert_eq!(parse_reg_value(text, "F:\\Games\\vodka.exe").as_deref(), Some("GpuPreference=2;"));
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_query_that_hangs_is_ended_and_a_long_answer_is_read_whole() {
         let from = Instant::now();
@@ -1951,7 +1911,6 @@ mod tests {
         assert_eq!(text.len(), 1 << 20);
     }
 
-    #[cfg(windows)]
     #[test]
     fn free_space_is_that_of_the_nearest_folder() {
         let temp = tempfile::tempdir().unwrap();

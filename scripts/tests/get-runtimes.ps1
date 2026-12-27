@@ -54,7 +54,7 @@ try {
     if (-not $plan.Contains($dest) -or (Test-Path -LiteralPath $dest)) { throw "Wrong preview destination:`n$plan" }
 
     Assert-Plan (Get-Plan) @('Microsoft Direct3D', 'NVIDIA DLSS', 'NVIDIA Streamline',
-        'Universal MFG', 'AMD FidelityFX', 'Intel XeSS', 'SDL3')
+        'Universal MFG', 'SDL3')
 
     $accepted = $true
     try { & $installer -Components nope -WhatIf } catch { $accepted = $false }

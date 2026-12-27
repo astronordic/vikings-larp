@@ -500,7 +500,7 @@ pub(super) struct Picks<T = crate::shadow::Shadow> {
     /// 80,000 slots, and growing a fresh list to that every pass is waste.
     pub(super) scratch: Vec<u32>,
     /// Reusable per-slot output of a parallel pass.
-    pub(super) out: Vec<ResolvedSlot<T>>,
+    pub(super) out: Vec<Option<Picked<T>>>,
 }
 
 impl<T> Default for Picks<T> {
@@ -517,21 +517,6 @@ impl<T> Default for Picks<T> {
             scratch: Vec::new(),
             out: Vec::new(),
         }
-    }
-}
-
-/// What a look at one slot gave.
-pub(super) enum ResolvedSlot<T> {
-    /// Held descriptor: what is kept of it stays until the drain publishes
-    /// its removal.
-    Held,
-    /// Resolved descriptor (possibly `None` if removed or without a copy).
-    Resolved(Option<Picked<T>>),
-}
-
-impl<T> Default for ResolvedSlot<T> {
-    fn default() -> Self {
-        Self::Held
     }
 }
 
@@ -593,11 +578,8 @@ pub(super) enum Part<'a, T> {
 impl<T> Part<'_, T> {
     /// Keeps this part of what was found of each of `slots`. Together the
     /// three parts keep what [`Picks::update`] does.
-    pub(super) fn keep(&mut self, slots: &[u32], found: &[ResolvedSlot<T>]) {
-        let found = slots.iter().zip(found).filter_map(|(&slot, found)| match found {
-            ResolvedSlot::Held => None,
-            ResolvedSlot::Resolved(now) => Some((slot, now.as_ref())),
-        });
+    pub(super) fn keep(&mut self, slots: &[u32], found: &[Option<Picked<T>>]) {
+        let found = slots.iter().zip(found).map(|(&slot, now)| (slot, now.as_ref()));
         match self {
             Self::Spans(spans) => found.for_each(|(slot, now)| {
                 spans.set(slot, now.and_then(|p| p.copy.as_ref()).map(|(copy, from, to)| (copy, *from, *to)));

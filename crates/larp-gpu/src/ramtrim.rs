@@ -7,7 +7,7 @@
 //! and with the walk split out of the Win32 calls so it can be tested.
 //!
 //! NVIDIA's D3D12 shader cache (`*.nvph` under `NVIDIA\DXCache`, and the
-//! `D3DSCache` / `GLCache` / AMD `DXCache` stores) stays mapped as clean,
+//! `D3DSCache` / `GLCache` stores) stays mapped as clean,
 //! read-only file views (`MEM_MAPPED`) of several GB long after shader
 //! warm-up. Those pages count in the process's working set and push Windows
 //! to page out the title's and the layer's private pages first.
@@ -62,7 +62,6 @@ fn is_driver_cache_path(path: &str) -> bool {
         || lower.contains("\\nvidia\\dxcache\\")
         || lower.contains("\\nvidia\\glcache\\")
         || lower.contains("\\d3dscache\\")
-        || lower.contains("\\amd\\dxcache\\")
 }
 
 /// Whether the layer is making pipelines now (queued or compiling): the
@@ -171,7 +170,6 @@ pub(crate) fn poke() {
     }
 }
 
-#[cfg(windows)]
 fn worker() {
     use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST};
     // SAFETY: a plain call on this thread.
@@ -215,10 +213,6 @@ fn worker() {
     }
 }
 
-#[cfg(not(windows))]
-fn worker() {}
-
-#[cfg(windows)]
 mod win {
     use super::{MIN_VIEW_BYTES, Region, is_driver_cache_path};
     use windows_sys::Win32::System::Memory::{

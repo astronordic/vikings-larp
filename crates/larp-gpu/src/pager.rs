@@ -804,14 +804,7 @@ pub fn install(title: Title, in_flight: fn(usize, usize) -> bool, budget: Option
 /// streaming headroom in dense districts. Adapted from larp-more-better
 /// v0.6.3 (`pager.rs`, `auto_stream_budget`/`cap_eight_gb_budget`),
 /// GPL-3.0-or-later.
-///
-/// `nvidia_wine` (a discrete NVIDIA card under Wine/Proton): the same third
-/// on a card of any size, but at most [`NVIDIA_WINE_MOST`]. There the title's
-/// own budgets stream so much that the NVIDIA kernel driver fails a GPU
-/// mapping (`intermapRegisterDmaMapping: Failed to insert new mapping node`,
-/// then the run dies, sometimes with the PC): on an RTX 3080 12 GB, driver
-/// 620.73, a budget of 5000 MB had three of five runs end so, 3000 MB none.
-fn auto_category_target(asked: u64, process_budget: u64, physical: u64, nvidia_wine: bool) -> u64 {
+fn auto_category_target(asked: u64, process_budget: u64, physical: u64) -> u64 {
     if asked != 0 {
         return asked;
     }
@@ -819,24 +812,17 @@ fn auto_category_target(asked: u64, process_budget: u64, physical: u64, nvidia_w
         return 0;
     }
     let avail = process_budget.min(physical);
-    let third = (avail / 3) & !0xFFFF;
-    if nvidia_wine {
-        return third.min(NVIDIA_WINE_MOST);
-    }
     if physical >= (10 << 30) {
         return 0;
     }
     if physical < TINY_CARD || process_budget == 0 {
-        return third;
+        return (avail / 3) & !0xFFFF;
     }
     let floor = AUTO_FLOOR.min(process_budget / 2);
     let target = (avail * 3 / 5).min(EIGHT_GB_AUTO_CEIL).max(floor);
     let cap = process_budget - process_budget.div_ceil(3);
     target.min(cap) & !0xFFFF
 }
-
-/// [`auto_category_target`]'s most on a discrete NVIDIA card under Wine.
-const NVIDIA_WINE_MOST: u64 = 3000 << 20;
 
 /// Below this much dedicated memory a card keeps the plain third.
 const TINY_CARD: u64 = 7 << 30;
@@ -874,9 +860,7 @@ fn lower_categories() {
     let source = if asked != 0 { "--stream-budget" } else { "auto for this card's memory" };
     let physical = crate::host::host().map_or(0, |h| h.adapter_memory());
     let process = crate::cardmem::figures().map_or(0, |f| f.budget);
-    // Apply PR #746 only to a discrete NVIDIA adapter under Wine.
-    let nvidia_wine = physical != 0 && crate::host::on_wine() && larp_shader::emit::host_nvidia();
-    let asked = auto_category_target(asked, process, physical, nvidia_wine);
+    let asked = auto_category_target(asked, process, physical);
     if asked == 0 {
         return;
     }
@@ -1054,10 +1038,6 @@ fn unlock_stream_pool(reserved: u64) -> bool {
     let asked = ASKED.load(Relaxed) & !0xFFFF;
     let physical = crate::host::host().map_or(0, |h| h.adapter_memory());
     if physical < STREAM_POOL_MIN_VRAM {
-        return false;
-    }
-    // The kernel driver fails GPU mappings past ~3 GB of streaming there (`auto_category_target`).
-    if crate::host::on_wine() && larp_shader::emit::host_nvidia() {
         return false;
     }
     let t = title();
@@ -3436,17 +3416,17 @@ mod tests {
     #[test]
     fn auto_category_target_only_lowers_small_cards_without_an_asked_budget() {
         const MIB: u64 = 1 << 20;
-        assert_eq!(auto_category_target(2000 * MIB, 8 << 30, 8 << 30, false), 2000 * MIB);
-        assert_eq!(auto_category_target(2000 * MIB, 16 << 30, 16 << 30, false), 2000 * MIB);
+        assert_eq!(auto_category_target(2000 * MIB, 8 << 30, 8 << 30), 2000 * MIB);
+        assert_eq!(auto_category_target(2000 * MIB, 16 << 30, 16 << 30), 2000 * MIB);
         // Under 7 GiB: a third.
-        assert_eq!(auto_category_target(0, 6 << 30, 6 << 30, false), 2 << 30);
-        assert_eq!(auto_category_target(0, 4 << 30, 6 << 30, false), ((4 << 30) / 3) & !0xFFFF);
-        assert_eq!(auto_category_target(0, 8 << 30, 16 << 30, false), 0);
-        assert_eq!(auto_category_target(0, 4 << 30, 16 << 30, false), 0);
-        assert_eq!(auto_category_target(0, 10 << 30, 10 << 30, false), 0);
-        assert_eq!(auto_category_target(0, 16 << 30, 16 << 30, false), 0);
-        assert_eq!(auto_category_target(0, 0, 0, false), 0);
-        assert_eq!(auto_category_target(0, 8 << 30, 0, false), 0);
+        assert_eq!(auto_category_target(0, 6 << 30, 6 << 30), 2 << 30);
+        assert_eq!(auto_category_target(0, 4 << 30, 6 << 30), ((4 << 30) / 3) & !0xFFFF);
+        assert_eq!(auto_category_target(0, 8 << 30, 16 << 30), 0);
+        assert_eq!(auto_category_target(0, 4 << 30, 16 << 30), 0);
+        assert_eq!(auto_category_target(0, 10 << 30, 10 << 30), 0);
+        assert_eq!(auto_category_target(0, 16 << 30, 16 << 30), 0);
+        assert_eq!(auto_category_target(0, 0, 0), 0);
+        assert_eq!(auto_category_target(0, 8 << 30, 0), 0);
     }
 
     #[test]
@@ -3454,34 +3434,22 @@ mod tests {
         const MIB: u64 = 1 << 20;
         const GIB: u64 = 1 << 30;
         // A whole 8 GB budget: 3/5 is past the 4000 MiB most.
-        assert_eq!(auto_category_target(0, 8 * GIB, 8 * GIB, false), 4000 * MIB);
-        assert_eq!(auto_category_target(0, 9 * GIB, 9 * GIB, false), 4000 * MIB);
-        assert!(auto_category_target(0, 8 * GIB, 8 * GIB, false) > ((8 * GIB) / 3) & !0xFFFF);
+        assert_eq!(auto_category_target(0, 8 * GIB, 8 * GIB), 4000 * MIB);
+        assert_eq!(auto_category_target(0, 9 * GIB, 9 * GIB), 4000 * MIB);
+        assert!(auto_category_target(0, 8 * GIB, 8 * GIB) > ((8 * GIB) / 3) & !0xFFFF);
         // A smaller process budget: 3/5 of it, rounded to 64 KiB.
-        assert_eq!(auto_category_target(0, 6 * GIB, 8 * GIB, false), ((6 * GIB) * 3 / 5) & !0xFFFF);
-        assert_eq!(auto_category_target(0, 4 * GIB, 8 * GIB, false), ((4 * GIB) * 3 / 5) & !0xFFFF);
+        assert_eq!(auto_category_target(0, 6 * GIB, 8 * GIB), ((6 * GIB) * 3 / 5) & !0xFFFF);
+        assert_eq!(auto_category_target(0, 4 * GIB, 8 * GIB), ((4 * GIB) * 3 / 5) & !0xFFFF);
         // Never under the floor (or half the budget), never over two thirds.
         for budget in [512 * MIB, GIB, 2 * GIB, 3 * GIB, 5 * GIB, 7 * GIB, 8 * GIB] {
-            let got = auto_category_target(0, budget, 8 * GIB, false);
+            let got = auto_category_target(0, budget, 8 * GIB);
             assert!(got <= budget - budget.div_ceil(3), "{budget}: {got} over two thirds");
             assert!(got <= EIGHT_GB_AUTO_CEIL);
             assert!(got >= AUTO_FLOOR.min(budget / 2) & !0xFFFF, "{budget}: {got} under the floor");
             assert_eq!(got & 0xFFFF, 0);
         }
         // No process budget yet: nothing to scale to.
-        assert_eq!(auto_category_target(0, 0, 8 * GIB, false), 0);
-    }
-
-    #[test]
-    fn auto_category_target_on_nvidia_under_wine_is_a_third_at_most_3000_mb() {
-        const MIB: u64 = 1 << 20;
-        // An asked-for target still stands.
-        assert_eq!(auto_category_target(5000 * MIB, 10 << 30, 12 << 30, true), 5000 * MIB);
-        // Any card size: a third, at most 3000 MB.
-        assert_eq!(auto_category_target(0, 10302 * MIB, 12 << 30, true), 3000 * MIB);
-        assert_eq!(auto_category_target(0, 22 << 30, 24 << 30, true), 3000 * MIB);
-        assert_eq!(auto_category_target(0, 7 << 30, 8 << 30, true), ((7 << 30) / 3) & !0xFFFF);
-        assert_eq!(auto_category_target(0, 0, 0, true), 0);
+        assert_eq!(auto_category_target(0, 0, 8 * GIB), 0);
     }
 
     static TEST_SERIAL: Mutex<()> = Mutex::new(());

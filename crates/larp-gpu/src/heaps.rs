@@ -6,7 +6,7 @@
 //! Microsoft's runtime (`crate::made`): made and freed every frame by the
 //! hundred, they keep the card at paging work. A placed buffer is a piece of
 //! a heap that stays: making one maps nothing, and letting it go gives its
-//! piece back for the next. vkd3d-proton cuts its buffers so by itself.
+//! piece back for the next.
 //!
 //! A piece is whole multiples of 64 KiB, the alignment D3D12 places a
 //! buffer on; it is given back when the host destroys the buffer, by a
@@ -2965,11 +2965,7 @@ mod tests {
     #[test]
     #[ignore = "requires a D3D12 device and a fresh process for the global heap pool"]
     fn card_heap_places_largest_buffer_and_reuses_its_space() {
-        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
-        let mut device: Option<ID3D12Device> = None;
-        // SAFETY: create the default device with a live output slot.
-        unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) }.expect("D3D12 device");
-        let device = device.expect("device");
+        let device = crate::host::test_device().expect("D3D12 device");
         let place = |bytes| {
             buffer(
                 &device, Kind::Card, crate::hostmem::Pool::Geometry, bytes,

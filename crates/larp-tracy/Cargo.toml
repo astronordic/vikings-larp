@@ -13,7 +13,7 @@ publish.workspace = true
 # (`tracy/common/TracyVersion.hpp`; the crates' README table). The sys crate
 # is named only to pin it: the client accepts 0.23 to 0.30, older Tracys.
 #
-# Only what works the same on Windows and under Wine: no system tracing,
+# Only what needs no rights of its own: no system tracing,
 # context switches, sampling or call stacks (they need ETW and the like),
 # no crash handler (the loader keeps its own exception handling), nothing
 # sent of the program's code. On demand: nothing is gathered until a

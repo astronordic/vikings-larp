@@ -1679,7 +1679,7 @@ impl Module {
 
 /// The predicate true exactly where `p` is false, if it is one the emitter
 /// writes: never `FALSE`/`TRUE` (WARP drops its device on them) and never
-/// `ONE` (the AMD driver reads it as `UNE`), so `UEQ` keeps its `xor`.
+/// `ONE` (some host drivers read it as `UNE`), so `UEQ` keeps its `xor`.
 fn inverse_pred(p: u8) -> Option<u8> {
     let q = match p {
         pred::OEQ..=pred::UNE => 15 - p,

@@ -149,18 +149,6 @@ mod tests {
         ensure_outside_repo(&other.join("cache")).unwrap();
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn links_after_a_missing_directory_still_resolve_to_the_marked_tree() {
-        let scratch = Scratch::new("alias");
-        let copy = scratch.0.join("copy");
-        std::fs::create_dir_all(copy.join("child")).unwrap();
-        std::fs::write(copy.join(ROOT_MARKER), b"").unwrap();
-        std::os::unix::fs::symlink(copy.join("child"), scratch.0.join("alias")).unwrap();
-        assert!(inside(&scratch.0.join("missing/../alias/cache")));
-        assert!(inside(&scratch.0.join("missing/../alias/../cache")));
-    }
-
     #[test]
     fn parent_steps_after_a_missing_directory_are_followed() {
         let scratch = Scratch::new("dots");

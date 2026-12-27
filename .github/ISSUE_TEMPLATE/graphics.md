@@ -4,6 +4,8 @@ about: Report a device reset, freeze or visual problem
 title: "[Graphics] "
 ---
 
+vikings-larp runs only on Windows 10/11 x64 with an NVIDIA RTX graphics card. Reports from other platforms or graphics cards are closed.
+
 **What happened and where?**
 
 Include the scene, approximate time from loading and whether it repeats. If the screen froze, say whether the app closed, recovered or needed to be stopped.

@@ -955,7 +955,6 @@ mod legacy_tests {
         assert_eq!(fs::read(old).unwrap(), b"personal file");
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_failed_quarantine_leaves_the_current_version_live() {
         use std::os::windows::fs::OpenOptionsExt;
@@ -977,7 +976,6 @@ mod legacy_tests {
         assert!(containers(root).is_empty());
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_locked_blob_is_retryable_without_shadowing_the_old_save() {
         use std::os::windows::fs::OpenOptionsExt;
@@ -1001,7 +999,6 @@ mod legacy_tests {
         assert!(!old.exists());
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_save_waits_for_another_program_to_let_go_of_its_files() {
         use std::os::windows::fs::OpenOptionsExt;

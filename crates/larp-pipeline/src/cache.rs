@@ -196,7 +196,6 @@ mod tests {
         assert_eq!(std::fs::read(path).unwrap(), b"tupni");
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_locked_destination_only_counts_as_published_for_identical_bytes() {
         use std::os::windows::fs::OpenOptionsExt;

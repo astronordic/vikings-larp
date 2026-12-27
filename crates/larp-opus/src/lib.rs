@@ -39,19 +39,17 @@ unsafe extern "C" {
     fn opus_encoder_destroy(st: *mut c_void);
 }
 
-#[cfg(target_arch = "x86_64")]
 fn audio_avx2(value: Option<&str>, avx2: bool, fma: bool) -> bool {
     avx2 && fma && !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
 }
 
-#[cfg(all(test, target_arch = "x86_64"))]
+#[cfg(test)]
 thread_local! {
     static TEST_AVX2: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 // SAFETY: private C ABI shared only with the generated baseline decoder
 // objects. Rust feature detection includes OS support for saving YMM state.
-#[cfg(target_arch = "x86_64")]
 #[unsafe(no_mangle)]
 extern "C" fn larp_opus_use_avx2() -> c_int {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -389,7 +387,6 @@ mod tests {
         corpus
     }
 
-    #[cfg(target_arch = "x86_64")]
     #[test]
     fn audio_dispatch_requires_both_features_and_respects_opt_out() {
         assert!(audio_avx2(None, true, true));
@@ -400,7 +397,6 @@ mod tests {
         }
     }
 
-    #[cfg(target_arch = "x86_64")]
     #[test]
     fn dispatched_silk_and_celt_are_bit_exact() {
         if !is_x86_feature_detected!("avx2") || !is_x86_feature_detected!("fma") {

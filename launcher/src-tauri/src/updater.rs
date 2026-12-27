@@ -814,20 +814,17 @@ fn collect_retired_shaders(
     incoming: &std::collections::HashSet<std::ffi::OsString>,
     destinations: &mut Vec<PathBuf>,
 ) -> Result<()> {
+    use std::os::windows::fs::MetadataExt;
     let dir = root.join("shader-replace").join(relative);
     let metadata = match fs::symlink_metadata(&dir) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         result => result?,
     };
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        ensure!(
-            metadata.file_attributes() & 0x400 == 0,
-            "Linked shader directory {}",
-            dir.display()
-        );
-    }
+    ensure!(
+        metadata.file_attributes() & 0x400 == 0,
+        "Linked shader directory {}",
+        dir.display()
+    );
     ensure!(
         metadata.is_dir(),
         "Invalid shader directory {}",
@@ -1229,7 +1226,6 @@ mod tests {
     // A child running from the installed name replaces its own mapped image,
     // then launches the new one to process the committed journal.
     #[test]
-    #[cfg(windows)]
     fn live_self_replace_and_relaunch() {
         const NAME: &str = "updater::tests::live_self_replace_and_relaunch";
         let exe = std::env::current_exe().unwrap();

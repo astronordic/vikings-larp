@@ -822,7 +822,6 @@ mod tests {
         assert!(check_copy(&folder.data()).is_err());
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_link_out_of_the_copy_is_refused() {
         let folder = Folder::new("link");

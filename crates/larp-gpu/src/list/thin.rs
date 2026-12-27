@@ -1109,7 +1109,6 @@ pub(crate) fn unpack_owner(packed: u64) -> Option<(usize, u64)> {
     Some((tag - 1, packed >> 8))
 }
 
-#[cfg(windows)]
 fn duplicate_current_thread_handle() -> usize {
     use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentThread, THREAD_SET_INFORMATION};
@@ -1138,19 +1137,12 @@ fn duplicate_current_thread_handle() -> usize {
     if ok != 0 { handle as usize } else { 0 }
 }
 
-#[cfg(not(windows))]
-fn duplicate_current_thread_handle() -> usize {
-    0
-}
-
-#[cfg(windows)]
 fn set_thread_priority_os(handle: usize, is_self: bool, above_normal: bool) -> bool {
     use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_NORMAL};
     let level = if above_normal { THREAD_PRIORITY_ABOVE_NORMAL } else { THREAD_PRIORITY_NORMAL };
     set_thread_level_os(handle, is_self, level)
 }
 
-#[cfg(windows)]
 fn set_tail_priority_os(handle: usize, raise: bool) -> bool {
     use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST};
     let level = if raise { THREAD_PRIORITY_HIGHEST } else { THREAD_PRIORITY_ABOVE_NORMAL };
@@ -1158,12 +1150,6 @@ fn set_tail_priority_os(handle: usize, raise: bool) -> bool {
     set_thread_level_os(handle, !raise, level)
 }
 
-#[cfg(not(windows))]
-fn set_tail_priority_os(_handle: usize, _raise: bool) -> bool {
-    false
-}
-
-#[cfg(windows)]
 fn set_thread_level_os(handle: usize, is_self: bool, level: i32) -> bool {
     use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
@@ -1179,11 +1165,6 @@ fn set_thread_level_os(handle: usize, is_self: bool, level: i32) -> bool {
     unsafe { SetThreadPriority(target, level) != 0 }
 }
 
-#[cfg(not(windows))]
-fn set_thread_priority_os(_handle: usize, _is_self: bool, _above_normal: bool) -> bool {
-    false
-}
-
 pub(crate) struct WorkerRegistration<'a>(&'a WorkerSlot);
 
 impl Drop for WorkerRegistration<'_> {
@@ -1191,7 +1172,6 @@ impl Drop for WorkerRegistration<'_> {
         // Serialize removal with external SetThreadPriority calls. No stale
         // waiter can reach a closed (possibly recycled) handle.
         let handle = std::mem::take(&mut held(&self.0.ctrl).handle);
-        #[cfg(windows)]
         if handle != 0 {
             // SAFETY: this is the unique duplicate removed from the slot.
             unsafe { windows_sys::Win32::Foundation::CloseHandle(handle as _) };
@@ -3367,7 +3347,6 @@ thread_local! {
     /// threads of ours, whatever [`adapt`] says), the tables it has locked,
     /// and their locks.
     static REWRITING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    #[cfg(windows)]
     static REWRITE_PREV_PRIO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     static LOCKED: std::cell::Cell<u128> = const { std::cell::Cell::new(0) };
     static HELD: std::cell::RefCell<Vec<std::sync::RwLockWriteGuard<'static, ()>>> =
@@ -3402,14 +3381,12 @@ impl Drop for Rewriting {
             locked &= locked - 1;
             let _ = OWNER[table].compare_exchange(me, std::ptr::null_mut(), AcqRel, Relaxed);
         }
-        #[cfg(windows)]
         if let Some(previous) = REWRITE_PREV_PRIO.take() {
             set_rewrite_priority(previous);
         }
     }
 }
 
-#[cfg(windows)]
 fn set_rewrite_priority(level: i32) -> bool {
     use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
     #[cfg(test)]
@@ -3418,7 +3395,6 @@ fn set_rewrite_priority(level: i32) -> bool {
     unsafe { SetThreadPriority(GetCurrentThread(), level) != 0 }
 }
 
-#[cfg(windows)]
 fn elevate_writer() {
     use windows_sys::Win32::System::Threading::{
         GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST,
@@ -3452,7 +3428,6 @@ pub(crate) fn table_writing(i: u32) {
     if !REWRITING.get() || LOCKED.get() >> table & 1 != 0 {
         return;
     }
-    #[cfg(windows)]
     if LOCKED.get() == 0 && priority_mode().peak_priority() > 0 {
         elevate_writer();
     }
@@ -4957,7 +4932,6 @@ mod scheduler_tests {
         }
     }
 
-    #[cfg(windows)]
     #[test]
     fn rewrite_boost_is_lazy_and_restored_only_with_no_held_lanes() {
         use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, SetThreadPriority};

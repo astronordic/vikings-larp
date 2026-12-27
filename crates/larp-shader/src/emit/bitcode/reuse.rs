@@ -1194,7 +1194,7 @@ fn pinned_values(m: &Module) -> BTreeSet<u32> {
 /// (transitively, through what it joins) into an equal one that dominates
 /// it. A derivative never joins (it reads its quad), and an index the
 /// heap reads as uniform never joins one it reads as non-uniform (the
-/// separation [`super::opt`]'s value numbering keeps for AMD's compiler).
+/// separation [`super::opt`]'s value numbering keeps).
 fn merge_dominated_users(m: &mut Module, pinned: &BTreeSet<u32>, seeds: Vec<V>) {
     let effects = m.effects();
     let mut kinds = heap_index_kinds(m);

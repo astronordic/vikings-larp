@@ -315,7 +315,6 @@ pub mod conv {
         } else {
             (plan.fwd_re.as_slice(), plan.fwd_im.as_slice())
         };
-        #[cfg(target_arch = "x86_64")]
         if _kernels.avx2_fma {
             // SAFETY: DspKernels::select checked both CPU features.
             return unsafe { simd::fft_stages(re, im, inverse, plan, tw_re, tw_im) };
@@ -366,7 +365,6 @@ pub mod conv {
 
     #[derive(Clone, Copy)]
     struct DspKernels {
-        #[cfg(target_arch = "x86_64")]
         avx2_fma: bool,
     }
 
@@ -378,7 +376,6 @@ pub mod conv {
 
         fn select(_setting: Option<&str>) -> Self {
             Self {
-                #[cfg(target_arch = "x86_64")]
                 avx2_fma: _setting.map(str::trim) != Some("0")
                     && is_x86_feature_detected!("avx2")
                     && is_x86_feature_detected!("fma"),
@@ -386,7 +383,6 @@ pub mod conv {
         }
     }
 
-    #[cfg(target_arch = "x86_64")]
     mod simd {
         use super::*;
         use std::arch::x86_64::*;
@@ -670,7 +666,6 @@ pub mod conv {
         }
 
         fn accumulate<const SPARSE: bool>(&mut self, head: usize, active_tiles: u32) {
-            #[cfg(target_arch = "x86_64")]
             if self.kernels.avx2_fma {
                 // SAFETY: DspKernels::select checked both CPU features.
                 return unsafe { simd::accumulate::<SPARSE>(self, head, active_tiles) };
@@ -781,7 +776,6 @@ pub mod conv {
 
             let gain_start = gains[0];
             let gain_step = (gains[1] - gains[0]) / (BLOCK as f32);
-            #[cfg(target_arch = "x86_64")]
             if self.kernels.avx2_fma {
                 // SAFETY: DspKernels::select checked both CPU features.
                 return unsafe { simd::ramp(&self.fft_re.0, output, gain_start, gain_step) };
@@ -876,10 +870,7 @@ pub mod conv {
         let mut seed = 23;
         for setting in [Some("0"), None] {
             let kernels = DspKernels::select(setting);
-            #[cfg(target_arch = "x86_64")]
             let fused = kernels.avx2_fma;
-            #[cfg(not(target_arch = "x86_64"))]
-            let fused = false;
             for (parts, sparse) in [(1, false), (7, false), (33, false), (7, true), (33, true)] {
                 let mut ir: Vec<_> = (0..parts * N).map(|_| noise(&mut seed) * 0.25).collect();
                 if parts > 1 {
@@ -960,7 +951,6 @@ pub mod conv {
         }
     }
 
-    #[cfg(target_arch = "x86_64")]
     #[test]
     fn simd_matches_scalar_reverb() {
         let fast = DspKernels::select(None);

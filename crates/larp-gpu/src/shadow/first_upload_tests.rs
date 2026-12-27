@@ -3,18 +3,14 @@
 use std::cell::Cell;
 
 use crate::staging::{Made, Want};
-#[cfg(windows)]
 use super::*;
-#[cfg(windows)]
 use crate::{descriptor::stage, regions};
 
 thread_local! {
     static REFUSE: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
-    #[cfg(windows)]
     static REFUSE_CLOSE_ARENA: Cell<bool> = const { Cell::new(false) };
 }
 
-#[cfg(windows)]
 pub(crate) fn refuse_close_arena() -> bool {
     if !REFUSE_CLOSE_ARENA.take() {
         return false;
@@ -35,7 +31,6 @@ pub(super) fn make(want: Want) -> Option<Made> {
     None
 }
 
-#[cfg(windows)]
 pub(crate) fn refuse_once<T>(test: impl FnOnce() -> T) -> T {
     assert!(REFUSE.replace(Some(Box::new(|| {}))).is_none());
     let result = test();
@@ -45,7 +40,6 @@ pub(crate) fn refuse_once<T>(test: impl FnOnce() -> T) -> T {
 
 /// A registered, CPU-backed object whose source can be reused after recording.
 /// The tests never submit a command list or rely on inducing real memory pressure.
-#[cfg(windows)]
 pub(crate) fn with_object(test: impl FnOnce(&mut [u8])) {
     use crate::bufobj::{self, Heap, Object};
     use std::sync::Arc;
@@ -70,7 +64,6 @@ pub(crate) fn with_object(test: impl FnOnce(&mut [u8])) {
     test(&mut bytes);
 }
 
-#[cfg(windows)]
 fn assert_idle() {
     assert_eq!(crate::host::submissions(), (0, 0), "run this test alone");
     assert!(buffers().is_empty());
@@ -83,10 +76,8 @@ fn assert_idle() {
     assert!(!REFUSE_CLOSE_ARENA.take());
 }
 
-#[cfg(windows)]
 struct Registration(usize);
 
-#[cfg(windows)]
 impl Drop for Registration {
     fn drop(&mut self) {
         REFUSE.set(None);
@@ -98,7 +89,6 @@ impl Drop for Registration {
     }
 }
 
-#[cfg(windows)]
 fn check_bytes(send: &OwnedSend, expected: &[u8]) {
     use windows::Win32::Graphics::Direct3D12::D3D12_RANGE;
 
@@ -122,7 +112,6 @@ fn check_bytes(send: &OwnedSend, expected: &[u8]) {
     assert!(matches, "queued upload did not contain the expected snapshot");
 }
 
-#[cfg(windows)]
 #[test]
 #[ignore = "requires an isolated process and a D3D12 device with enhanced barriers"]
 fn refused_close_arena_queues_exact_dedicated_snapshots_in_order() {
@@ -164,7 +153,6 @@ fn refused_close_arena_queues_exact_dedicated_snapshots_in_order() {
     assert_idle();
 }
 
-#[cfg(windows)]
 #[test]
 #[ignore = "requires an isolated process and a D3D12 device with enhanced barriers"]
 fn refused_first_upload_preserves_pending_bytes_and_honors_a_winner() {

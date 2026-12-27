@@ -7,10 +7,10 @@
 //!
 //! - `auto`: NVIDIA's advice for DLSS (Programming Guide 3.5, `DlssMipLevelBias
 //!   = NativeBias + log2(render width / display width) - 1.0`): the title's
-//!   bias plus `log2(ratio) - 1`, only while an upscaler (DLSS/FSR) is active
+//!   bias plus `log2(ratio) - 1`, only while an upscaler (DLSS) is active
 //!   (else nothing). At 720 to 1080, 1440, 2160: -1.585, -2.0, -2.585.
-//! - `auto-soft`: `log2(ratio)` only (the guide's bound when `auto` flickers;
-//!   Intel's XeSS / AMD FSR formula): -0.585, -1.0, -1.585.
+//! - `auto-soft`: `log2(ratio)` only (the guide's bound when `auto` flickers):
+//!   -0.585, -1.0, -1.585.
 //! - `stable`: `log2(ratio)` only while upscaling, and only on samplers whose
 //!   own bias is not already negative (no stacking on a title bias; Tequila).
 //! - a number (`-1.5`, `0.5`): that offset.
@@ -45,7 +45,7 @@ const SUMMARY_AFTER: Duration = Duration::from_secs(30);
 /// The most an offset can be (the D3D12 range's size).
 const MAX_OFFSET: f32 = 16.0;
 
-/// The scene's width over the display's width while DLSS/FSR is active, as f32
+/// The scene's width over the display's width while DLSS is active, as f32
 /// bits (`0`: upscaler off or unknown). Updated by `crate::dlss` via [`set_scale`].
 static RENDER_RATIO: AtomicU32 = AtomicU32::new(0);
 /// Set once the one-time histogram summary has been logged so steady-state

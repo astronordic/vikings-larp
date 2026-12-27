@@ -1401,10 +1401,8 @@ const VIEW_MOST: usize = 64 * PAGE;
 /// that view is taken away and one view is mapped over both, up to
 /// [`VIEW_MOST`]. So the views follow the places whatever the order the
 /// title maps its pages in: its pool at start-up goes page by page, 47,380
-/// calls, and one view a page left as many views for the system to keep,
-/// which under Wine every later change of mapping walks (the server's list
-/// of a process's views: 0.3 to 0.4 ms a call with 50,000 of them,
-/// in two runs). The caller's change of mapping holds the neighbours
+/// calls, and one view a page left as many views for the system to keep.
+/// The caller's change of mapping holds the neighbours
 /// too ([`joins`]).
 fn map_joined(
     physical: &mut Physical,
@@ -1534,8 +1532,7 @@ fn lift(physical: &mut Physical, at: usize) {
 /// Joins the placeholders `[base, base + len)` lies over into one of
 /// exactly that range: its first and last page are split out of the
 /// placeholders that hold them, which makes the range's ends placeholder
-/// ends, and those between are joined. Whether it is one now. None of that
-/// asks the server anything under Wine.
+/// ends, and those between are joined. Whether it is one now.
 ///
 /// An end of the range known to be a placeholder's end already is not split
 /// out first. A view lifted to be joined leaves a placeholder of exactly its
@@ -2309,8 +2306,7 @@ mod joined_mapping_tests {
 mod placeholder_tests {
     use super::*;
 
-    #[cfg(all(windows, target_arch = "x86_64"))]
-    mod wine_sentinel;
+    mod remap_sentinel;
 
     /// A reservation of `PAGES` placeholder pages cut at `cuts` (pages from
     /// its start), with the placeholders `known` (start and length in
@@ -2552,7 +2548,6 @@ mod placeholder_tests {
         assert!(!lazy_commit(Some(" Off ")));
     }
 
-    #[cfg(windows)]
     #[test]
     fn eager_allocation_is_committed_whole_and_released_without_mapping() {
         let mut pages = [0; 2];
@@ -2565,7 +2560,6 @@ mod placeholder_tests {
         assert_eq!(Arc::strong_count(&section), 1);
     }
 
-    #[cfg(windows)]
     #[test]
     fn reserved_pages_commit_on_first_mapping_and_survive_aliases_and_partial_free() {
         let (base, _) = placeholders_cut(&[], &[], None);
@@ -2630,7 +2624,6 @@ mod placeholder_tests {
         placeholders_there(base);
     }
 
-    #[cfg(windows)]
     #[test]
     fn an_alias_target_mapped_whole_shows_what_it_shows_page_by_page() {
         // Two targets, the second after the first in memory. It takes pages
@@ -2689,7 +2682,6 @@ mod placeholder_tests {
         assert_eq!(whole, apart);
     }
 
-    #[cfg(windows)]
     #[test]
     fn an_alias_target_with_a_page_unknown_goes_page_by_page() {
         let (base, _) = placeholders_cut(&[], &[], None);
@@ -2715,7 +2707,6 @@ mod placeholder_tests {
         placeholders_there(base);
     }
 
-    #[cfg(windows)]
     #[test]
     fn mixed_scatter_preserves_order_aliases_and_partial_failure() {
         let (base, mut state) = placeholders_cut(&[], &[], None);
@@ -2755,7 +2746,6 @@ mod placeholder_tests {
         placeholders_there(base);
     }
 
-    #[cfg(windows)]
     #[test]
     fn failed_join_restores_only_missing_neighbour_pages() {
         use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;

@@ -66,7 +66,7 @@ const TIER_RELATED: u8 = 5;
 /// resident in RAM during startup to eliminate mid-gameplay draw stalls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PreloadNoDepthMode {
-    /// Default on native Windows: preload previously drawn/bake/cull pipelines
+    /// Default: preload previously drawn/bake/cull pipelines
     /// plus shadow casters and a bounded set of procedural screen passes.
     Auto,
     /// Preload `drawn` + all `graphics_no_depth` (~73k PSOs, ~2 min startup)
@@ -74,24 +74,19 @@ enum PreloadNoDepthMode {
     All,
     /// Preload `drawn` + all `graphics_no_depth` down to an emergency 1.5 GiB floor.
     Force,
-    /// Preload only previously drawn, bake, and cull pipelines (default on Wine).
+    /// Preload only previously drawn, bake, and cull pipelines.
     Drawn,
     /// Legacy behavior: only compute pipelines stay resident at startup.
     Off,
 }
 
-fn parse_preload_no_depth_mode(val: Option<&str>, on_wine: bool) -> PreloadNoDepthMode {
-    let default = if on_wine {
-        PreloadNoDepthMode::Drawn
-    } else {
-        PreloadNoDepthMode::Auto
-    };
+fn parse_preload_no_depth_mode(val: Option<&str>) -> PreloadNoDepthMode {
     let Some(raw) = val else {
-        return default;
+        return PreloadNoDepthMode::Auto;
     };
     let s = raw.trim().to_ascii_lowercase();
     if s.is_empty() {
-        return default;
+        return PreloadNoDepthMode::Auto;
     }
     match s.as_str() {
         "auto" | "1" | "on" | "true" | "yes" | "shadows" | "shadow" | "rts0" => {
@@ -106,7 +101,7 @@ fn parse_preload_no_depth_mode(val: Option<&str>, on_wine: bool) -> PreloadNoDep
                 value = raw,
                 "LARP_PRELOAD_NO_DEPTH: unrecognized value (expected auto, shadows, all, force, drawn, or off); using default"
             );
-            default
+            PreloadNoDepthMode::Auto
         }
     }
 }
@@ -115,7 +110,7 @@ fn preload_no_depth_mode() -> PreloadNoDepthMode {
     static MODE: OnceLock<PreloadNoDepthMode> = OnceLock::new();
     *MODE.get_or_init(|| {
         let env = std::env::var("LARP_PRELOAD_NO_DEPTH").ok();
-        let mode = parse_preload_no_depth_mode(env.as_deref(), crate::host::on_wine());
+        let mode = parse_preload_no_depth_mode(env.as_deref());
         tracing::info!(?mode, "pipelines: graphics_no_depth startup preload mode");
         mode
     })
@@ -715,10 +710,6 @@ impl Pending {
             return;
         }
         let host = || match &self.base {
-            _ if self.shaders.iter().any(|shader| left_out_on_amd(&shader.hash)) => {
-                tracing::info!(pipeline = %self.key, "skipping AMD glass prepass (LARP_AMD_GLASS_PREPASS=1 forces compilation)");
-                None
-            }
             None => HostPipeline::new(&self.shaders, self.graphics.as_deref(), false),
             Some(base) => {
                 let made = HostPipeline::new(&self.shaders, base.graphics.as_deref(), true);
@@ -4655,75 +4646,6 @@ fn total_ram_gib() -> Option<u64> {
     memory_status().filter(|m| m.ull_total_phys > 0).map(|m| m.ull_total_phys >> 30)
 }
 
-// VGLALALA #1161, vodka-rdna #27 and v1.3.0 (#41, #47). The breakable-glass
-// prepass can hang or crash amdxc64 on RDNA 2 and 4. Offline preparation
-// and live creation must skip the same shader even with a cached blob.
-static GLASS: GlassPolicy = GlassPolicy { device: AtomicU32::new(0), asked: OnceLock::new() };
-
-#[derive(Default)]
-struct GlassPolicy {
-    device: AtomicU32,
-    asked: OnceLock<Option<bool>>,
-}
-
-/// Called for the selected AMD adapter before starting pipeline workers.
-pub(crate) fn set_glass_safe_device(device: u32) {
-    GLASS.device.store(device, Ordering::Relaxed);
-}
-
-fn glass_safe_device(device: u32) -> bool {
-    // Radeon RX display IDs from pciutils/pciids (vendor 1002). Use explicit
-    // IDs because the RX 7600M XT (0x73F0) falls among the older Navi IDs.
-    matches!(
-        device,
-        0x744C // Navi 31
-        | 0x747E // Navi 32
-        | 0x73F0 | 0x7480 | 0x7483 | 0x7499 | 0x749F // Navi 33
-    )
-}
-
-fn glass_override(value: Result<String, std::env::VarError>) -> (Option<bool>, &'static str) {
-    match value.as_deref().map(str::trim) {
-        Ok("1") => (Some(true), "1"),
-        Ok("0") => (Some(false), "0"),
-        Err(std::env::VarError::NotPresent) => (None, "absent"),
-        _ => (None, "invalid"),
-    }
-}
-
-impl GlassPolicy {
-    fn skip(
-        &self,
-        hash: &str,
-        amd: bool,
-        read: impl FnOnce() -> Result<String, std::env::VarError>,
-    ) -> bool {
-        if !amd || !hash.eq_ignore_ascii_case("cad3ecfdcdcf2a7d") {
-            return false;
-        }
-        let device = self.device.load(Ordering::Relaxed);
-        let safe = glass_safe_device(device);
-        // Report what this process actually received on the first glass decision (#1142).
-        let asked = self.asked.get_or_init(|| {
-            let (asked, setting) = glass_override(read());
-            let action = |compile| if compile { "compile" } else { "skip" };
-            tracing::info!(
-                device = format_args!("{device:#06x}"),
-                default = action(safe),
-                LARP_AMD_GLASS_PREPASS = setting,
-                effective = action(asked.unwrap_or(safe)),
-                "pipelines: AMD glass prepass policy"
-            );
-            asked
-        });
-        !asked.unwrap_or(safe)
-    }
-}
-
-pub(crate) fn left_out_on_amd(hash: &str) -> bool {
-    GLASS.skip(hash, larp_shader::emit::host_is_amd(), || std::env::var("LARP_AMD_GLASS_PREPASS"))
-}
-
 /// The most pipeline workers a PC's physical memory lets compile concurrently
 /// (~400–600 MB driver working set each; 32 GiB capped at 8 so PCs with
 /// background apps open do not exhaust physical RAM and thrash the pagefile, #239).
@@ -4750,14 +4672,11 @@ fn hold_workers_for(logical: usize, ram_gib: Option<u64>) -> usize {
     logical.clamp(2, 24).min(memory_cap(ram_gib)).max(default_workers_for(logical, ram_gib))
 }
 
-// AMD's driver compiler can crash with more than eight jobs in flight
-// (larp #208). Keep explicit overrides and the lower memory caps.
-fn worker_limits(logical: usize, ram_gib: Option<u64>, asked: Option<usize>, amd: bool) -> (usize, usize) {
+fn worker_limits(logical: usize, ram_gib: Option<u64>, asked: Option<usize>) -> (usize, usize) {
     if let Some(n) = asked {
         return (n, n);
     }
-    let cap = if amd { 8 } else { usize::MAX };
-    (default_workers_for(logical, ram_gib).min(cap), hold_workers_for(logical, ram_gib).min(cap))
+    (default_workers_for(logical, ram_gib), hold_workers_for(logical, ram_gib))
 }
 
 /// Free physical RAM each pipeline worker is sized for at the start
@@ -4790,12 +4709,11 @@ fn worker_plan(
     logical: usize,
     ram_gib: Option<u64>,
     asked: Option<usize>,
-    amd: bool,
     avail_phys: Option<u64>,
     in_world: Option<usize>,
     recover: bool,
 ) -> WorkerPlan {
-    let limits = worker_limits(logical, ram_gib, asked, amd);
+    let limits = worker_limits(logical, ram_gib, asked);
     let (steady, initial) = if asked.is_some() { limits } else { fit_to_free_ram(limits, avail_phys) };
     WorkerPlan {
         // Never let reserve threads raise the retirement threshold.
@@ -4806,17 +4724,14 @@ fn worker_plan(
 }
 
 fn intel_cpu() -> bool {
-    #[cfg(target_arch = "x86_64")]
     {
         let cpu = std::arch::x86_64::__cpuid(0);
         [cpu.ebx, cpu.edx, cpu.ecx] == [*b"Genu", *b"ineI", *b"ntel"].map(u32::from_le_bytes)
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    false
 }
 
 /// Apply Intel's compiler cap to the warm burst as well, preserving
-/// explicit counts and any tighter RAM or AMD driver limit.
+/// explicit counts and any tighter RAM limit.
 fn cap_compilers(
     mut plan: WorkerPlan, ceiling: Option<usize>, asked: Option<usize>,
     intel: bool,
@@ -4856,10 +4771,9 @@ fn worker_count() -> (WorkerPlan, Option<usize>, bool) {
     let recover = startup_active()
         && std::env::var_os("LARP_PIPELINE_RECOVERY").is_some_and(|v| v == "1")
         && !QUEUE.lock().unwrap_or_else(|e| e.into_inner()).reserves_retired;
-    let amd = larp_shader::emit::host_is_amd();
-    let plan = worker_plan(logical, ram_gib, asked, amd, avail_phys, in_world, recover);
+    let plan = worker_plan(logical, ram_gib, asked, avail_phys, in_world, recover);
     let (plan, ceiling) = cap_compilers(
-        plan, warm_ceiling(logical, asked, amd, recover), asked, intel_cpu(),
+        plan, warm_ceiling(logical, asked, recover), asked, intel_cpu(),
     );
     tracing::info!(
         workers = plan.steady, while_held = plan.initial, logical,
@@ -4882,10 +4796,10 @@ const WARM_BYTES_PER_WORKER: u64 = 1 << 29;
 const WARM_UNCACHED_LIMIT: u64 = 8;
 
 /// The most workers a warm start may run: one per logical processor, at
-/// most 24. `None` keeps the pool as planned: the count was asked for, the
-/// AMD driver caps it (larp #208), or the opt-in recovery grows it.
-fn warm_ceiling(logical: usize, asked: Option<usize>, amd: bool, recover: bool) -> Option<usize> {
-    (asked.is_none() && !amd && !recover).then(|| logical.clamp(2, 24))
+/// most 24. `None` keeps the pool as planned: the count was asked for, or
+/// the opt-in recovery grows it.
+fn warm_ceiling(logical: usize, asked: Option<usize>, recover: bool) -> Option<usize> {
+    (asked.is_none() && !recover).then(|| logical.clamp(2, 24))
 }
 
 /// Successful uncached creations in this run, including refused or damaged
@@ -5230,7 +5144,6 @@ fn sync_driver_compiler_priority(bulk: bool) {
     }) {
         return;
     }
-    #[cfg(all(windows, target_arch = "x86_64"))]
     {
         use std::collections::HashMap;
         use std::ffi::c_void;
@@ -6338,54 +6251,10 @@ mod tests {
     }
 
     #[test]
-    fn amd_pipeline_exceptions_are_narrow_and_overridable() {
-        assert_eq!(worker_limits(32, Some(128), None, true), (8, 8));
-        assert_eq!(worker_limits(32, Some(128), None, false), (24, 24));
-        assert_eq!(worker_limits(32, Some(16), None, true), (4, 4));
-        assert_eq!(worker_limits(32, Some(128), Some(12), true), (12, 12));
-    }
-
-    #[test]
-    fn glass_prepass_defaults_to_known_rdna3_devices() {
-        for id in [0x744C, 0x747E, 0x73F0, 0x7480, 0x7483, 0x7499, 0x749F] {
-            assert!(glass_safe_device(id), "{id:#06x}");
-        }
-        // Navi 21–24 were previously enabled. The compiler can hang during preparation.
-        for id in [0x73A5, 0x73AF, 0x73BF, 0x73DF, 0x73EF, 0x73FF, 0x7424, 0x743F] {
-            let policy = GlassPolicy::default();
-            policy.device.store(id, Ordering::Relaxed);
-            assert!(
-                policy.skip("cad3ecfdcdcf2a7d", true, || Err(std::env::VarError::NotPresent)),
-                "{id:#06x}"
-            );
-        }
-        // Unset, APU, RDNA 1, USB, Instinct, unknown, RX 9070 and RX 9060.
-        for id in [0, 0x164E, 0x731F, 0x73A4, 0x7408, 0x74A1, 0x74FF, 0x7550, 0x7590] {
-            assert!(!glass_safe_device(id), "{id:#06x}");
-        }
-    }
-
-    #[test]
-    fn glass_prepass_overrides_only_affect_the_amd_glass_shader() {
-        let glass = "CAD3ECFDCDCF2A7D";
-        for (device, default_skip) in [(0x73df, true), (0x73f0, false), (0x7550, true)] {
-            for (value, label, skip) in [
-                (Err(std::env::VarError::NotPresent), "absent", default_skip),
-                (Err(std::env::VarError::NotUnicode("bad".into())), "invalid", default_skip),
-                (Ok("".into()), "invalid", default_skip),
-                (Ok("true".into()), "invalid", default_skip),
-                (Ok(" 0 ".into()), "0", true),
-                (Ok(" 1 ".into()), "1", false),
-            ] {
-                assert_eq!(glass_override(value.clone()).1, label);
-                let policy = GlassPolicy::default();
-                policy.device.store(device, Ordering::Relaxed);
-                assert!(!policy.skip(glass, false, || panic!("non-AMD")));
-                assert!(!policy.skip("cad3ecfdcdcf2a7e", true, || panic!("unrelated shader")));
-                assert_eq!(policy.skip(glass, true, || value), skip);
-                assert_eq!(policy.skip("cad3ecfdcdcf2a7d", true, || panic!("read twice")), skip);
-            }
-        }
+    fn worker_limits_follow_the_cpu_and_the_memory_unless_asked() {
+        assert_eq!(worker_limits(32, Some(128), None), (24, 24));
+        assert_eq!(worker_limits(32, Some(16), None), (4, 4));
+        assert_eq!(worker_limits(32, Some(128), Some(12)), (12, 12));
     }
 
     const GIB: u64 = 1 << 30;
@@ -7298,7 +7167,7 @@ mod tests {
     #[test]
     fn startup_recovery_respects_overrides_and_fitted_retirement() {
         let plan = |asked, in_world, recover| {
-            worker_plan(12, Some(31), asked, false, Some(5 * GIB), in_world, recover)
+            worker_plan(12, Some(31), asked, Some(5 * GIB), in_world, recover)
         };
         assert_eq!(plan(None, None, false), WorkerPlan { steady: 3, initial: 3, spawn: 3 });
         assert_eq!(plan(None, None, true), WorkerPlan { steady: 3, initial: 3, spawn: 8 });
@@ -7311,8 +7180,6 @@ mod tests {
             assert!(!leaves(i, limited.steady, true));
             assert_eq!(leaves(i, limited.steady, false), i >= 2);
         }
-        let amd = worker_plan(32, Some(128), None, true, Some(6 * GIB), None, true);
-        assert_eq!(amd, WorkerPlan { steady: 4, initial: 4, spawn: 8 });
     }
 
     #[test]
@@ -7499,9 +7366,9 @@ mod tests {
         }
     }
 
-    fn warm_pool(logical: usize, ram_gib: u64, asked: Option<usize>, amd: bool, recover: bool, avail: u64) -> Pool {
-        let plan = worker_plan(logical, Some(ram_gib), asked, amd, Some(avail), None, recover);
-        Pool { plan, ceiling: warm_ceiling(logical, asked, amd, recover), started: plan.spawn, prebind: false }
+    fn warm_pool(logical: usize, ram_gib: u64, asked: Option<usize>, recover: bool, avail: u64) -> Pool {
+        let plan = worker_plan(logical, Some(ram_gib), asked, Some(avail), None, recover);
+        Pool { plan, ceiling: warm_ceiling(logical, asked, recover), started: plan.spawn, prebind: false }
     }
 
     #[test]
@@ -7518,7 +7385,7 @@ mod tests {
             (32, 63, 50, 16, 24),
             (64, 127, 100, 24, 24),
         ] {
-            let p = warm_pool(logical, ram, None, false, false, free * GIB);
+            let p = warm_pool(logical, ram, None, false, free * GIB);
             assert_eq!(p.started, pool, "{logical} {ram} {free}");
             assert_eq!(p.warm_target(true, 0, Some(free * GIB)), warm, "{logical} {ram} {free}");
         }
@@ -7529,15 +7396,15 @@ mod tests {
         // 16 GB PCs: four workers hold 6 GiB and 3 GiB stay clear.
         for logical in [8, 16] {
             for (free, warm) in [(6, 4), (9, 4), (10, 6), (11, 8)] {
-                let p = warm_pool(logical, 15, None, false, false, free * GIB);
+                let p = warm_pool(logical, 15, None, false, free * GIB);
                 assert_eq!(p.started, 4);
                 assert_eq!(p.warm_target(true, 0, Some(free * GIB)), warm, "{logical} {free}");
             }
         }
         // A 4C/8T CPU is never given more than its eight threads.
-        assert_eq!(warm_pool(8, 15, None, false, false, 15 * GIB).warm_target(true, 0, Some(15 * GIB)), 8);
+        assert_eq!(warm_pool(8, 15, None, false, 15 * GIB).warm_target(true, 0, Some(15 * GIB)), 8);
         // Little free, or not known: nothing added.
-        let p = warm_pool(16, 31, None, false, false, 20 * GIB);
+        let p = warm_pool(16, 31, None, false, 20 * GIB);
         assert_eq!(p.warm_target(true, 0, Some(15 * GIB)), 8);
         assert_eq!(p.warm_target(true, 0, Some(15 * GIB + WARM_BYTES_PER_WORKER)), 9);
         assert_eq!(p.warm_target(true, 0, Some(0)), 8);
@@ -7546,7 +7413,7 @@ mod tests {
         for logical in [2, 8, 12, 16, 32] {
             for ram in [15, 23, 31, 63, 127] {
                 for free in 0..ram {
-                    let p = warm_pool(logical, ram, None, false, false, free * GIB);
+                    let p = warm_pool(logical, ram, None, false, free * GIB);
                     let target = p.warm_target(true, 0, Some(free * GIB));
                     assert!(target >= p.started && target <= p.started.max(logical.min(24)));
                     if target > p.started {
@@ -7563,15 +7430,11 @@ mod tests {
         let free = 100 * GIB;
         let target = |p: Pool| p.warm_target(true, 0, Some(free));
         for n in [1, 4, 32] {
-            assert_eq!(target(warm_pool(32, 127, Some(n), false, false, free)), n);
-            assert_eq!(target(warm_pool(32, 127, Some(n), true, false, free)), n);
+            assert_eq!(target(warm_pool(32, 127, Some(n), false, free)), n);
         }
-        // AMD stays at its cap, and under it where RAM set a lower count.
-        assert_eq!(target(warm_pool(32, 127, None, true, false, free)), 8);
-        assert_eq!(target(warm_pool(32, 15, None, true, false, free)), 4);
-        assert_eq!(target(warm_pool(16, 31, None, false, true, free)), 8);
+        assert_eq!(target(warm_pool(16, 31, None, true, free)), 8);
 
-        let p = warm_pool(16, 31, None, false, false, free);
+        let p = warm_pool(16, 31, None, false, free);
         assert_eq!(p.warm_target(true, 0, Some(free)), 16);
         assert_eq!(p.warm_target(false, 0, Some(free)), 8, "the startup phase is over");
         assert_eq!(p.warm_target(true, WARM_UNCACHED_LIMIT + 1, Some(free)), 8, "already compiling");
@@ -7583,7 +7446,7 @@ mod tests {
 
     #[test]
     fn warm_start_workers_are_added_once_in_either_order() {
-        let pool = warm_pool(16, 31, None, false, false, 20 * GIB);
+        let pool = warm_pool(16, 31, None, false, 20 * GIB);
         let mut warm = WarmStart::new();
         assert_eq!(warm.pool_started(pool), None, "no manifest with entries");
         assert_eq!(warm.manifest_loaded(), Some(pool));
@@ -7611,7 +7474,7 @@ mod tests {
 
     #[test]
     fn warm_start_workers_leave_a_cold_cache_and_the_finished_startup() {
-        let pool = warm_pool(16, 31, None, false, false, 20 * GIB);
+        let pool = warm_pool(16, 31, None, false, 20 * GIB);
         let extras = pool.started..pool.warm_target(true, 0, Some(20 * GIB));
         assert_eq!(extras, 8..16);
 
@@ -7911,14 +7774,13 @@ mod tests {
 
     #[test]
     fn preload_no_depth_mode_parsing_and_ram_floors() {
-        assert_eq!(parse_preload_no_depth_mode(None, false), PreloadNoDepthMode::Auto);
-        assert_eq!(parse_preload_no_depth_mode(None, true), PreloadNoDepthMode::Drawn);
-        assert_eq!(parse_preload_no_depth_mode(Some("all"), true), PreloadNoDepthMode::All);
-        assert_eq!(parse_preload_no_depth_mode(Some("force"), false), PreloadNoDepthMode::Force);
-        assert_eq!(parse_preload_no_depth_mode(Some("shadows"), false), PreloadNoDepthMode::Auto);
-        assert_eq!(parse_preload_no_depth_mode(Some("drawn"), false), PreloadNoDepthMode::Drawn);
-        assert_eq!(parse_preload_no_depth_mode(Some("0"), false), PreloadNoDepthMode::Off);
-        assert_eq!(parse_preload_no_depth_mode(Some("off"), false), PreloadNoDepthMode::Off);
+        assert_eq!(parse_preload_no_depth_mode(None), PreloadNoDepthMode::Auto);
+        assert_eq!(parse_preload_no_depth_mode(Some("all")), PreloadNoDepthMode::All);
+        assert_eq!(parse_preload_no_depth_mode(Some("force")), PreloadNoDepthMode::Force);
+        assert_eq!(parse_preload_no_depth_mode(Some("shadows")), PreloadNoDepthMode::Auto);
+        assert_eq!(parse_preload_no_depth_mode(Some("drawn")), PreloadNoDepthMode::Drawn);
+        assert_eq!(parse_preload_no_depth_mode(Some("0")), PreloadNoDepthMode::Off);
+        assert_eq!(parse_preload_no_depth_mode(Some("off")), PreloadNoDepthMode::Off);
 
         // Auto preloads drawn, shadows and selected screen passes.
         assert_eq!(preload_floor_for(PreloadNoDepthMode::Auto, TIER_NONE), None);

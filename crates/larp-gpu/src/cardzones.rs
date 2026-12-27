@@ -42,27 +42,16 @@
 //! copies' pieces, frame generation's), and every list of a submission
 //! that was waited for at once, which lands nothing.
 //!
-//! The copy queue's lists take none. Its timestamps are a query heap of
-//! their own kind, and under vkd3d-proton the copy queue is the card's
-//! transfer-only queue family where it has one (`device.c`,
-//! `VKD3D_QUEUE_FAMILY_TRANSFER`), while the runtime resets and reads a
-//! timestamp heap with `vkCmdResetQueryPool` and
-//! `vkCmdCopyQueryPoolResults` in the list's own command buffer
-//! (`command.c`, `d3d12_command_list_EndQuery`, `_ResolveQueryData`),
-//! commands Vulkan allows on graphics and compute queues only. With them
-//! on the copy queue's lists the card stopped at the third frame on the
-//! NVIDIA driver. What the copy queue costs the host queues is in the time
-//! their submissions stand behind a wait for it ([`behind`]).
+//! The copy queue's lists take none. What the copy queue costs the host
+//! queues is in the time their submissions stand behind a wait for it
+//! ([`behind`]).
 //!
 //! The sums (`LARP_CARD_TIMES`, [`times`]): each stretch between two
 //! timestamps is added to its mark's name when the list lands, by queue, and
 //! the frame line is followed by the heaviest forty. Dispatches go under
 //! their program, and with the sums on so do draws, under their pipeline's
 //! programs (not their set of targets, the profiler's coarser zones): a
-//! timestamp wherever the draws change pipeline. Under vkd3d-proton that
-//! does not end its render pass: a timestamp whose index the list has not
-//! used yet is written inside the open pass, its reset moved to the list's
-//! start (`d3d12_command_list_EndQuery`). A stretch runs to the
+//! timestamp wherever the draws change pipeline. A stretch runs to the
 //! next mark, so it holds what the title recorded after the work it is
 //! named for (clears, copies, barriers) and the layer's own work there.
 //! Marks a full list could not take are counted ([`FULL`]): their work is

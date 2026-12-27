@@ -472,10 +472,9 @@ static IDLE_FULL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 /// here is made again at the next need, with its prelude's list and its
 /// budget and argument buffers, and on Microsoft's runtime each
 /// of those is an allocation of the graphics kernel's own, mapped into the
-/// card's address space and unmapped again (one run, native Windows, at
+/// card's address space and unmapped again (one run, at
 /// 128: 45 host lists made a frame, 250 allocations a second, the card
-/// running packets 8% of the time; under vkd3d-proton they are pieces of
-/// larger allocations and 7 lists a frame were made).
+/// running packets 8% of the time).
 const IDLE_MOST: (usize, u64) = (1024, 256 << 20);
 
 /// Keep enough cleared draw states for two frames of the observed 205-211
@@ -1962,7 +1961,7 @@ fn copy_owned(list: &crate::host::HostList, dst: u64, src: u64, len: u64) -> boo
     true
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[test]
 #[ignore = "requires an isolated D3D12 device and queued object uploads"]
 fn refused_initial_upload_never_defers_a_recyclable_source() {
@@ -2154,8 +2153,7 @@ extern "system" fn copy_texture_region(
             let Some((buffer, staging)) = list.upload(host, bytes) else {
                 return;
             };
-            // The list owns this mapped D3D12 upload buffer. Wine can report
-            // its address as MEM_FREE, so use the host-upload path.
+            // The list owns this mapped D3D12 upload buffer: the host-upload path.
             // The hair's tables are read now, not at the submission.
             if !crate::hairtables::read_now(list, dst.resource as usize, staging, data, bytes as usize) {
                 list.defer_fill(staging, data, bytes as usize, crate::host::StepFrom::FillFootprint);
@@ -2431,7 +2429,7 @@ pub(crate) fn copy_into_block(
     // layout first. For title-managed textures (`rest().is_none()`), bracket
     // with a layout transition to `COPY_SOURCE` (and back) when the texture's
     // current layout does not allow copy reads, or emit a copy-before barrier
-    // otherwise so prior GPU writes (and DCC on AMD) are visible to
+    // otherwise so prior GPU writes are visible to
     // `CopyTextureRegion`. Layer-owned textures (`rest().is_some()`) are
     // transitioned by `uses` via `own_use`.
     let bracket = if copy.rest().is_none() {

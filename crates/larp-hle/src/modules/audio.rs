@@ -250,59 +250,44 @@ fn lock_audio_pages(ptr: *mut u8, size: usize) -> bool {
         tracing::warn!(size, held, "audio heap block not locked: 1 GiB cap");
         return false;
     }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::System::Memory::VirtualLock;
-        use windows_sys::Win32::System::Threading::{
-            GetCurrentProcess, GetProcessWorkingSetSize, SetProcessWorkingSetSize,
-        };
-        // Grow the working-set quota so VirtualLock can keep these pages.
-        // SAFETY: pseudo-handle for this process.
-        let process = unsafe { GetCurrentProcess() };
-        let (mut min, mut max) = (0usize, 0usize);
-        // SAFETY: this process, and two outputs for its working-set quota.
-        let got = unsafe { GetProcessWorkingSetSize(process, &mut min, &mut max) } != 0;
-        if got {
-            let need = size.saturating_mul(2).max(64 << 20);
-            let min = min.saturating_add(need);
-            let max = max.max(min).saturating_add(need);
-            // SAFETY: this process; the sizes are the current quota plus the block.
-            unsafe { SetProcessWorkingSetSize(process, min, max) };
-        }
-        // SAFETY: a heap block we just allocated, of `size` bytes.
-        let ok = unsafe { VirtualLock(ptr.cast(), size) } != 0;
-        if ok {
-            AUDIO_LOCKED.fetch_add(size, Ordering::Relaxed);
-            if size >= 1 << 20 {
-                tracing::info!(
-                    mb = size >> 20,
-                    "audio heap kept in the working set (LARP_AUDIO_LOCK)"
-                );
-            }
-        } else {
-            tracing::warn!(size, "VirtualLock of an audio heap block was refused");
-        }
-        ok
+    use windows_sys::Win32::System::Memory::VirtualLock;
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetProcessWorkingSetSize, SetProcessWorkingSetSize,
+    };
+    // Grow the working-set quota so VirtualLock can keep these pages.
+    // SAFETY: pseudo-handle for this process.
+    let process = unsafe { GetCurrentProcess() };
+    let (mut min, mut max) = (0usize, 0usize);
+    // SAFETY: this process, and two outputs for its working-set quota.
+    let got = unsafe { GetProcessWorkingSetSize(process, &mut min, &mut max) } != 0;
+    if got {
+        let need = size.saturating_mul(2).max(64 << 20);
+        let min = min.saturating_add(need);
+        let max = max.max(min).saturating_add(need);
+        // SAFETY: this process; the sizes are the current quota plus the block.
+        unsafe { SetProcessWorkingSetSize(process, min, max) };
     }
-    #[cfg(not(windows))]
-    {
-        let _ = ptr;
-        false
+    // SAFETY: a heap block we just allocated, of `size` bytes.
+    let ok = unsafe { VirtualLock(ptr.cast(), size) } != 0;
+    if ok {
+        AUDIO_LOCKED.fetch_add(size, Ordering::Relaxed);
+        if size >= 1 << 20 {
+            tracing::info!(
+                mb = size >> 20,
+                "audio heap kept in the working set (LARP_AUDIO_LOCK)"
+            );
+        }
+    } else {
+        tracing::warn!(size, "VirtualLock of an audio heap block was refused");
     }
+    ok
 }
 
 fn unlock_audio_pages(ptr: *mut u8, size: usize) {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::System::Memory::VirtualUnlock;
-        // SAFETY: a block `lock_audio_pages` held with VirtualLock.
-        unsafe { VirtualUnlock(ptr.cast(), size) };
-        AUDIO_LOCKED.fetch_sub(size, Ordering::Relaxed);
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (ptr, size);
-    }
+    use windows_sys::Win32::System::Memory::VirtualUnlock;
+    // SAFETY: a block `lock_audio_pages` held with VirtualLock.
+    unsafe { VirtualUnlock(ptr.cast(), size) };
+    AUDIO_LOCKED.fetch_sub(size, Ordering::Relaxed);
 }
 
 /// Zeroed host memory and its device address.
@@ -1493,7 +1478,6 @@ fn xma_command(command: u32, word: impl Fn(usize) -> Option<u32>) {
             });
         }
         ADVANCE_XMA_READ => {
-            #[cfg(windows)]
             scheduling::mixer_read();
             xma.advance_read(word(0).unwrap_or(u32::MAX), word(1).unwrap_or(0));
         }
@@ -1722,15 +1706,12 @@ pub extern "system" fn AcpHalCreate(out: *mut *mut Acp) -> HRESULT {
     S_OK
 }
 
-#[cfg(windows)]
 #[path = "audio/device.rs"]
 mod device;
-#[cfg(windows)]
 #[path = "audio/scheduling.rs"]
 pub(super) mod scheduling;
 
 pub(crate) fn module() -> HleModule {
-    #[cfg(windows)]
     device::install();
     HleModule {
         name: "audio",

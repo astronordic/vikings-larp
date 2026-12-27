@@ -54,10 +54,7 @@ fn workstation_card(model: &[&str]) -> Option<Card> {
     }
 }
 
-pub(super) fn card(vendor: u32, wine: bool, name: &str) -> Option<Card> {
-    if vendor != 0x10de || wine {
-        return None;
-    }
+pub(super) fn card(name: &str) -> Option<Card> {
     let name = name.to_ascii_uppercase();
     let mut parts = name.trim_end_matches('\0').split_ascii_whitespace();
     let mut workstation = parts.clone();
@@ -80,12 +77,12 @@ pub(super) fn card(vendor: u32, wine: bool, name: &str) -> Option<Card> {
     }
 }
 
-// VODKA v0.9.0-rc.2 (#4149, #4322). RTX 50 and RX 9000 have seen
+// VODKA v0.9.0-rc.2 (#4149, #4322). RTX 50 cards have seen
 // device loss during prebuilt copies. Keep explicit overrides for diagnosis.
 fn blackwell(name: &str) -> bool {
     // NR recognizes branded adapters. DXGI may also omit GeForce or
     // expose a workstation model outside NR's allowlist.
-    if let Some(model) = card(0x10de, false, name) {
+    if let Some(model) = card(name) {
         return model == Card::Blackwell;
     }
     let name = name.to_ascii_uppercase();
@@ -111,44 +108,41 @@ fn rt_switch(setting: Option<&str>, default: bool) -> bool {
 }
 
 // Also compiled privately by NR, which only needs card().
-pub(super) fn compact_prebuilt_for(nvidia: bool, wine: bool, name: &str, setting: Option<&str>) -> bool {
-    rt_switch(setting, nvidia && !wine && !blackwell(name))
+pub(super) fn compact_prebuilt_for(name: &str, setting: Option<&str>) -> bool {
+    rt_switch(setting, !blackwell(name))
 }
 
 pub(super) fn full_tlas_builds() -> bool {
     static FULL: OnceLock<bool> = OnceLock::new();
-    *FULL.get_or_init(|| rt_switch(std::env::var("LARP_RT_FULL_TLAS").ok().as_deref(), larp_shader::emit::host_is_amd()))
+    *FULL.get_or_init(|| rt_switch(std::env::var("LARP_RT_FULL_TLAS").ok().as_deref(), false))
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn prebuilt_compaction_excludes_blackwell_and_preserves_overrides() {
-        for (nvidia, name, native) in [
-            (true, "NVIDIA GeForce RTX 4090", true),
-            (true, "GeForce RTX 5070 Ti", false),
-            (true, "RTX 5090D", false),
-            (true, "NVIDIA RTX PRO 6000 Blackwell", false),
-            (true, "RTX 5000 Ada Generation", true),
-            (false, "AMD Radeon RX 9070 XT", false),
+        for (name, default) in [
+            ("NVIDIA GeForce RTX 4090", true),
+            ("GeForce RTX 5070 Ti", false),
+            ("RTX 5090D", false),
+            ("NVIDIA RTX PRO 6000 Blackwell", false),
+            ("RTX 5000 Ada Generation", true),
         ] {
-            for wine in [false, true] {
-                let policy = |value| super::compact_prebuilt_for(nvidia, wine, name, value);
-                assert_eq!(policy(None), native && !wine);
-                assert_eq!(policy(Some("auto")), native && !wine);
-                assert!(policy(Some(" 1 ")));
-                assert!(!policy(Some("0")));
-            }
+            let policy = |value| super::compact_prebuilt_for(name, value);
+            assert_eq!(policy(None), default);
+            assert_eq!(policy(Some("auto")), default);
+            assert!(policy(Some(" 1 ")));
+            assert!(!policy(Some("0")));
         }
     }
 
     #[test]
-    fn full_tlas_defaults_to_radeon_with_explicit_overrides() {
-        for amd in [false, true] {
-            assert_eq!(super::rt_switch(None, amd), amd);
-            assert_eq!(super::rt_switch(Some("auto"), amd), amd);
-            assert!(super::rt_switch(Some("1"), amd));
-            assert!(!super::rt_switch(Some(" 0 "), amd));
+    fn ray_tracing_switches_keep_their_default_unless_set() {
+        for default in [false, true] {
+            assert_eq!(super::rt_switch(None, default), default);
+            assert_eq!(super::rt_switch(Some("auto"), default), default);
+            assert!(super::rt_switch(Some("1"), default));
+            assert!(!super::rt_switch(Some(" 0 "), default));
         }
     }
 }

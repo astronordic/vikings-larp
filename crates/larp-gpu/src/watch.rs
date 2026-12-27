@@ -1503,27 +1503,17 @@ impl Guards {
 }
 
 /// How long a block the title writes again soon after it was guarded is
-/// left open (`LARP_GUARD_HOT=<ms>`; 20 under Wine unless set, off
-/// elsewhere; `0`: off). Ported from the Darner fork (`DARNER_GUARD_HOT`,
-/// commit de5c6f678): a write fault that opens a block within that time of
-/// its guarding makes it rest that long unguarded. Meanwhile every
-/// guarding of a range holding it reports it written (it is not clean), so
-/// its copy takes it at every refresh: no write is missed, with no fault and
-/// no change of protection. Under Wine both cost far more than on Windows
-/// (a fault is a signal, and each protection change waits for Wine's one
-/// lock over the address space); the prologue's streaming makes thousands a
-/// second. Measured there (RTX 5070 Ti, Proton): frames over 70 ms 331 ->
-/// 286 with 20 ms, the frame rate after it unchanged; 50 ms cut as many
-/// but cost 1.4 fps.
+/// left open (`LARP_GUARD_HOT=<ms>`; off unless set; `0`: off). Ported from
+/// the Darner fork (`DARNER_GUARD_HOT`, commit de5c6f678): a write fault
+/// that opens a block within that time of its guarding makes it rest that
+/// long unguarded. Meanwhile every guarding of a range holding it reports it
+/// written (it is not clean), so its copy takes it at every refresh: no
+/// write is missed, with no fault and no change of protection.
 fn hot() -> Option<std::time::Duration> {
     static HOT: std::sync::OnceLock<Option<std::time::Duration>> = std::sync::OnceLock::new();
     *HOT.get_or_init(|| {
         let given = std::env::var("LARP_GUARD_HOT").ok().and_then(|v| v.trim().parse::<f64>().ok());
-        let ms = match given {
-            Some(ms) => ms,
-            None if crate::host::on_wine() => 20.0,
-            None => 0.0,
-        };
+        let ms = given.unwrap_or(0.0);
         let keep = (ms > 0.0 && ms.is_finite()).then(|| std::time::Duration::from_secs_f64(ms.min(10_000.0) / 1000.0));
         tracing::info!(ms = keep.map_or(0.0, |d| d.as_secs_f64() * 1000.0), "guards: hot blocks rest unguarded");
         keep
@@ -1761,9 +1751,7 @@ pub(crate) static ALIASES: [std::sync::atomic::AtomicU64; 3] = [const { std::syn
 ///
 /// Physical-page views cannot be write-watched, so every asking of the
 /// kernel about one fails, and a failing asking costs as much as one that
-/// answers: under Wine it waits for the lock over the process's memory map,
-/// which the title's changes of mapping hold (about a millisecond each in
-/// the world, `crate::vmcalls`). A texture in view memory was asked about
+/// answers. A texture in view memory was asked about
 /// twice before its guards were looked at (`texture.rs`: `writes(.., false)`
 /// then `writes(.., true)`), at every submission that samples it; a
 /// submission's one asking split runs holding a view in halves until they
@@ -2482,9 +2470,8 @@ fn open(g: &mut Guards, start: usize, end: usize) -> bool {
 /// `writing` of each that follows then finds nothing to open.
 ///
 /// What shaders wrote goes back by 64 KiB piece (927 pieces a frame in
-/// one run); opened piece by piece, each protection change waited for the lock
-/// over the process's memory map that the title's changes of mapping hold
-/// under Wine (`crate::vmcalls`). What it costs: a piece opened ahead whose
+/// one run); opened piece by piece, each is a protection change of its own.
+/// What it costs: a piece opened ahead whose
 /// bytes turn out to need no write counts as written at its copy's next
 /// refresh, which then copies it once more.
 pub(crate) fn opening(ranges: impl Iterator<Item = (usize, usize)>) {
@@ -2679,12 +2666,9 @@ fn write_told(at: usize, len: usize, background: bool) {
 /// Between the two another thread's guarding ([`guard`]: a refresh, the
 /// submission's asking) could find the blocks just opened, report them
 /// written, and make them read-only again, before our bytes went in.
-/// Under Wine the write (a read of our own process into the title page,
-/// which checks the page is writable first) then failed, piece by piece,
-/// and what the shaders wrote never reached title memory; on Windows the
-/// kernel's write goes through a read-only page and no guard sees it, so
-/// the copies that took the block before it keep the old bytes. Either
-/// way for good: the block stays clean.
+/// The kernel's write goes through a read-only page and no guard sees it,
+/// so the copies that took the block before it keep the old bytes for good:
+/// the block stays clean.
 pub(crate) fn our_write<R>(at: usize, len: usize, write: impl FnOnce() -> R) -> R {
     // What shaders wrote, put back: not final any longer
     // (`crate::finals`; a title copy done here was told so already).

@@ -759,7 +759,6 @@ pub fn encode_frame(op: u32, payload: &Value) -> Vec<u8> {
     frame
 }
 
-#[cfg(windows)]
 mod ipc {
     use std::{
         ffi::c_void,
@@ -1037,33 +1036,6 @@ mod ipc {
             let frame = encode_frame(OP_CLOSE, &json!({}));
             let _ = self.write_all(&frame);
         }
-    }
-}
-
-#[cfg(not(windows))]
-mod ipc {
-    use super::PresencePayload;
-    pub struct Client;
-    impl Client {
-        pub fn connect(_client_id: &str) -> Result<Self, String> {
-            Err("Discord RPC is only supported on Windows".into())
-        }
-        pub fn poll_incoming(&mut self) -> Result<(), String> {
-            Ok(())
-        }
-        pub fn set_activity(
-            &mut self,
-            _payload: &PresencePayload,
-            _large_image: &str,
-            _large_text: &str,
-            _nonce: &mut u64,
-        ) -> Result<(), String> {
-            Ok(())
-        }
-        pub fn clear_activity(&mut self, _pid: u32, _nonce: &mut u64) -> Result<(), String> {
-            Ok(())
-        }
-        pub fn close(self) {}
     }
 }
 

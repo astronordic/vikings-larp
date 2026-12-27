@@ -7,6 +7,8 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 
+use crate::hardware;
+
 #[allow(dead_code)]
 #[path = "../../../crates/larp-game/src/settings.rs"]
 mod title;
@@ -25,7 +27,6 @@ const PS5_PRO_PRESET: &[(&str, &str)] = &[
     // edges of car windows fray and reflections smear while the camera turns.
     ("beer_rr", "on"),
     ("frame_generation", "off"),
-    ("frame_generator", "dlss"),
     ("frame_rate", "60"),
     ("first_person", "off"),
     ("motion_blur", "off"),
@@ -207,101 +208,22 @@ pub fn has_settings_backup(data_dir: &Path) -> Result<bool> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct GpuPresetProfile {
-    vendor_id: u32,
-    vram_bytes: u64,
-}
-
-const VENDOR_NVIDIA: u32 = 0x10de;
-const VENDOR_AMD: u32 = 0x1002;
-const VENDOR_INTEL: u32 = 0x8086;
 /// Minimum dedicated VRAM before the PS5 Pro preset enables DLSS Ray Reconstruction
 /// automatically (~11 GiB floor to cover 12 GB-class cards with WDDM/GiB rounding
 /// while keeping 8–10 GB cards protected from NGX RR weight + guide VRAM pressure).
 const RR_PRESET_MIN_VRAM_BYTES: u64 = 11 * 1024 * 1024 * 1024;
 
-// Match the host's DXGI order where available. Legacy enumeration is in
-// display order, so a laptop's display adapter can precede the discrete GPU.
-#[cfg(any(windows, test))]
-fn pick_gpu(
-    adapters: &[GpuPresetProfile],
-    high_performance_order: bool,
-) -> Option<GpuPresetProfile> {
-    if high_performance_order {
-        adapters
-            .iter()
-            .find(|gpu| gpu.vram_bytes > 0)
-            .or(adapters.first())
-            .copied()
-    } else {
-        adapters
-            .iter()
-            .min_by_key(|gpu| std::cmp::Reverse(gpu.vram_bytes))
-            .copied()
+/// The dedicated memory of the NVIDIA card; 0 when it could not be read. Windows is asked once: listing the cards takes
+/// a moment (a laptop wakes its second one for it), and every preset button asked again.
+pub fn detected_vram() -> u64 {
+    static VRAM: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    if let Some(bytes) = VRAM.get() {
+        return *bytes;
     }
-}
-
-/// The card the presets go by. Windows is asked once: listing the cards takes a moment (a laptop wakes its second one
-/// for it), and every preset button asked again.
-fn detect_gpu() -> Option<GpuPresetProfile> {
-    static GPU: std::sync::OnceLock<GpuPresetProfile> = std::sync::OnceLock::new();
-    match GPU.get() {
-        Some(gpu) => Some(*gpu),
-        None => find_gpu().map(|gpu| *GPU.get_or_init(|| gpu)),
+    match hardware::pick(&hardware::cards()) {
+        Some((_, card)) if card.VendorId == hardware::NVIDIA => *VRAM.get_or_init(|| card.DedicatedVideoMemory as u64),
+        _ => 0,
     }
-}
-
-#[cfg(windows)]
-fn find_gpu() -> Option<GpuPresetProfile> {
-    use windows::{
-        Win32::Graphics::Dxgi::{
-            CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE,
-            DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IDXGIAdapter1, IDXGIFactory1, IDXGIFactory6,
-        },
-        core::Interface,
-    };
-
-    // SAFETY: plain DXGI adapter enumeration; descriptors are filled by DXGI.
-    unsafe {
-        let factory = CreateDXGIFactory1::<IDXGIFactory1>().ok()?;
-        let preferred = factory.cast::<IDXGIFactory6>().ok();
-        let enumerate = |preferred: Option<&IDXGIFactory6>| {
-            let adapters: Vec<_> = (0..)
-                .map_while(|index| {
-                    match preferred {
-                        Some(f6) => f6.EnumAdapterByGpuPreference::<IDXGIAdapter1>(
-                            index,
-                            DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
-                        ),
-                        None => factory.EnumAdapters1(index),
-                    }
-                    .ok()
-                })
-                .filter_map(|adapter| adapter.GetDesc1().ok())
-                .filter(|desc| {
-                    desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0
-                        && (desc.VendorId, desc.DeviceId) != (0x1414, 0x8c)
-                        && (desc.DedicatedVideoMemory > 0
-                            || matches!(desc.VendorId, VENDOR_NVIDIA | VENDOR_AMD | VENDOR_INTEL))
-                })
-                .map(|desc| GpuPresetProfile {
-                    vendor_id: desc.VendorId,
-                    vram_bytes: desc.DedicatedVideoMemory as u64,
-                })
-                .collect();
-            pick_gpu(&adapters, preferred.is_some())
-        };
-        preferred
-            .as_ref()
-            .and_then(|f6| enumerate(Some(f6)))
-            .or_else(|| enumerate(None))
-    }
-}
-
-#[cfg(not(windows))]
-fn find_gpu() -> Option<GpuPresetProfile> {
-    None
 }
 
 fn ps5_pro_values() -> Values {
@@ -316,42 +238,16 @@ fn ps5_pro_values() -> Values {
 /// streaming from `high` to `medium` below 14 GiB (e.g. 12 GB GPUs).
 const HIGH_STREAMING_MIN_VRAM_BYTES: u64 = 14 << 30;
 
-/// Adapts the PS5 Pro preset to the detected GPU vendor and VRAM so non-NVIDIA
-/// GPUs get native upscalers (`fsr` / `xess`), `ray_reconstruction = on` is
-/// only enabled on NVIDIA GPUs with >= 12 GB class VRAM, and GPUs under 14 GiB
-/// use `texture_streaming_quality = medium` to avoid 12 GB VRAM overflow.
-fn ps5_pro_values_for(gpu: Option<GpuPresetProfile>) -> Values {
+/// Adapts the PS5 Pro preset to the memory of the card (0 when unknown): Ray Reconstruction only
+/// from the 12 GB class on, and `texture_streaming_quality = medium` under 14 GiB to avoid
+/// VRAM overflow.
+fn ps5_pro_values_for(vram_bytes: u64) -> Values {
     let mut values = ps5_pro_values();
-    let vram_bytes = gpu.map(|g| g.vram_bytes).unwrap_or(0);
     if vram_bytes < HIGH_STREAMING_MIN_VRAM_BYTES {
         values.insert("texture_streaming_quality".into(), "medium".into());
     }
-    match gpu.map(|g| g.vendor_id) {
-        Some(VENDOR_NVIDIA) => {
-            if vram_bytes < RR_PRESET_MIN_VRAM_BYTES {
-                values.insert("ray_reconstruction".into(), "off".into());
-            }
-        }
-        Some(vendor) => {
-            let backend = if vendor == VENDOR_INTEL {
-                "xess"
-            } else {
-                "fsr"
-            };
-            values.insert("upscaler".into(), backend.into());
-            values.insert("frame_generator".into(), backend.into());
-            values.insert("reflex".into(), "off".into());
-            values.insert("ray_reconstruction".into(), "off".into());
-        }
-        None => {
-            // Auto tries available DLSS, then FSR. Forcing an unavailable
-            // backend would bypass that fallback on an unidentified GPU.
-            values.remove("upscaler");
-            values.remove("frame_generator");
-            values.insert("ray_reconstruction".into(), "off".into());
-        }
-    }
-    if values.get("ray_reconstruction").map(String::as_str) != Some("on") {
+    if vram_bytes < RR_PRESET_MIN_VRAM_BYTES {
+        values.insert("ray_reconstruction".into(), "off".into());
         values.insert("beer_rr".into(), "off".into());
     }
     values
@@ -361,7 +257,6 @@ fn ps5_pro_values_for(gpu: Option<GpuPresetProfile>) -> Values {
 /// them a value only where the player has none; the console presets leave them alone.
 const PLAYERS_OWN: &[&str] = &[
     "frame_generation",
-    "frame_generator",
     "frame_rate",
     "first_person",
     "motion_blur",
@@ -388,7 +283,7 @@ const PICTURE_QUALITY: &[&str] = &[
 /// Saves the current settings.ini to settings-old.ini, then sets the graphics options: each
 /// one the preset does not name goes back to the title's own, so none stays from another
 /// preset or card. Every other line of the file is the player's and is kept.
-fn apply_ps5_pro_preset_for(data_dir: &Path, gpu: Option<GpuPresetProfile>) -> Result<Values> {
+fn apply_ps5_pro_preset_for(data_dir: &Path, vram_bytes: u64) -> Result<Values> {
     let own = load(data_dir)?;
     let mut values: Values = SETTINGS
         .iter()
@@ -396,7 +291,7 @@ fn apply_ps5_pro_preset_for(data_dir: &Path, gpu: Option<GpuPresetProfile>) -> R
         .filter(|def| def.page == Page::Untested || PICTURE_QUALITY.contains(&def.key))
         .map(|def| (def.key.into(), DEFAULT.into()))
         .collect();
-    values.extend(ps5_pro_values_for(gpu));
+    values.extend(ps5_pro_values_for(vram_bytes));
     values.retain(|key, _| !PLAYERS_OWN.contains(&key.as_str()) || !own.contains_key(key));
     save_with_backup(data_dir, &values)
 }
@@ -477,22 +372,16 @@ pub fn series_x_for_vram(vram_bytes: u64) -> bool {
     vram_bytes >= RR_PRESET_MIN_VRAM_BYTES
 }
 
-/// The dedicated memory of the card the presets go by; 0 when unknown.
-pub fn detected_vram() -> u64 {
-    static VRAM: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *VRAM.get_or_init(|| detect_gpu().map_or(0, |gpu| gpu.vram_bytes))
-}
-
 /// The graphics options the PS5 Pro preset sets on this PC, as `load` reads them back: the
 /// launcher shows the preset as the active one while the settings have them all.
 pub fn ps5_pro_preset_values() -> Result<Values> {
-    let mut values = ps5_pro_values_for(detect_gpu());
+    let mut values = ps5_pro_values_for(detected_vram());
     values.retain(|key, _| !PLAYERS_OWN.contains(&key.as_str()));
     Ok(parse(&rewrite("", &values)?))
 }
 
 pub fn apply_ps5_pro_preset(data_dir: &Path) -> Result<Values> {
-    apply_ps5_pro_preset_for(data_dir, detect_gpu())
+    apply_ps5_pro_preset_for(data_dir, detected_vram())
 }
 
 pub fn restore_settings_backup(data_dir: &Path) -> Result<Values> {
@@ -727,26 +616,6 @@ mod tests {
     }
 
     #[test]
-    fn ps5_pro_uses_dxgi_preference_and_recovers_from_display_order() {
-        let integrated = GpuPresetProfile {
-            vendor_id: VENDOR_INTEL,
-            vram_bytes: 0,
-        };
-        let amd = GpuPresetProfile {
-            vendor_id: VENDOR_AMD,
-            vram_bytes: 8 << 30,
-        };
-        let nv = GpuPresetProfile {
-            vendor_id: VENDOR_NVIDIA,
-            vram_bytes: 16 << 30,
-        };
-        assert_eq!(pick_gpu(&[], false), None);
-        assert_eq!(pick_gpu(&[integrated], true), Some(integrated));
-        assert_eq!(pick_gpu(&[integrated, amd, nv], true), Some(amd));
-        assert_eq!(pick_gpu(&[integrated, amd, nv], false), Some(nv));
-    }
-
-    #[test]
     fn ps5_pro_replaces_stale_graphics_settings_at_vram_boundaries() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
@@ -757,22 +626,16 @@ mod tests {
             "[untested]\nhdr = 1\nray_reconstruction = 1\ngraphics_quality_preset = 3\n",
             "global_illumination_quality = ultra\nvolumetrics_raymarch_resolution_unclamped = on\n",
         );
-        for (vendor_id, vram_bytes, backend, rr, streaming) in [
-            (VENDOR_NVIDIA, 0, "dlss", "off", "medium"),
-            (VENDOR_NVIDIA, 10 << 30, "dlss", "off", "medium"),
-            (VENDOR_NVIDIA, (11 << 30) - 1, "dlss", "off", "medium"),
-            (VENDOR_NVIDIA, 11 << 30, "dlss", "on", "medium"),
-            (VENDOR_NVIDIA, 12 << 30, "dlss", "on", "medium"),
-            (VENDOR_INTEL, (14 << 30) - 1, "xess", "off", "medium"),
-            (VENDOR_AMD, 14 << 30, "fsr", "off", "high"),
-            (0xffff, 16 << 30, "fsr", "off", "high"),
+        for (vram_bytes, rr, streaming) in [
+            (0, "off", "medium"),
+            (10 << 30, "off", "medium"),
+            ((11 << 30) - 1, "off", "medium"),
+            (11 << 30, "on", "medium"),
+            ((14 << 30) - 1, "on", "medium"),
+            (14 << 30, "on", "high"),
         ] {
             atomic_write(&path(dir), stale.as_bytes()).unwrap();
-            let gpu = Some(GpuPresetProfile {
-                vendor_id,
-                vram_bytes,
-            });
-            let values = apply_ps5_pro_preset_for(dir, gpu).unwrap();
+            let values = apply_ps5_pro_preset_for(dir, vram_bytes).unwrap();
             assert_eq!(values, load(dir).unwrap());
             // The player's HDR with its calibration, gamma and exposure are kept.
             let screen =
@@ -783,19 +646,11 @@ mod tests {
             }
             let mut graphics = values.clone();
             graphics.retain(|key, _| !screen.contains(&key.as_str()));
-            assert_eq!(graphics, ps5_pro_values_for(gpu));
-            assert_eq!(values["upscaler"], backend);
-            assert_eq!(values["frame_generator"], backend);
+            assert_eq!(graphics, ps5_pro_values_for(vram_bytes));
+            assert_eq!(values["upscaler"], "dlss");
             assert_eq!(values["ray_reconstruction"], rr);
             assert_eq!(values["texture_streaming_quality"], streaming);
-            assert_eq!(
-                values["reflex"],
-                if vendor_id == VENDOR_NVIDIA {
-                    "on"
-                } else {
-                    "off"
-                }
-            );
+            assert_eq!(values["reflex"], "on");
             let text = read_optional(&path(dir)).unwrap();
             for key in graphics.keys() {
                 assert_eq!(text.lines().filter_map(entry).filter(|(k, _)| k == key).count(), 1, "{key}");
@@ -808,65 +663,31 @@ mod tests {
     }
 
     #[test]
-    fn ps5_pro_preset_guards_upscaler_and_ray_reconstruction_by_gpu_and_vram() {
-        let gib = 1024 * 1024 * 1024u64;
-        // 16 GB NVIDIA keeps DLSS + Ray Reconstruction
-        let nv16 = ps5_pro_values_for(Some(GpuPresetProfile {
-            vendor_id: VENDOR_NVIDIA,
-            vram_bytes: 16 * gib,
-        }));
-        assert_eq!(nv16["draw_scale"], "100%");
-        assert_eq!(nv16["upscaler"], "dlss");
-        assert_eq!(nv16["frame_generator"], "dlss");
-        assert_eq!(nv16["ray_reconstruction"], "on");
-
-        // 8 GB NVIDIA keeps DLSS but turns Ray Reconstruction off
-        let nv8 = ps5_pro_values_for(Some(GpuPresetProfile {
-            vendor_id: VENDOR_NVIDIA,
-            vram_bytes: 8 * gib,
-        }));
-        assert_eq!(nv8["upscaler"], "dlss");
-        assert_eq!(nv8["frame_generator"], "dlss");
-        assert_eq!(nv8["ray_reconstruction"], "off");
-
-        // AMD switches to FSR and turns Ray Reconstruction off
-        let amd16 = ps5_pro_values_for(Some(GpuPresetProfile {
-            vendor_id: VENDOR_AMD,
-            vram_bytes: 16 * gib,
-        }));
-        assert_eq!(amd16["upscaler"], "fsr");
-        assert_eq!(amd16["frame_generator"], "fsr");
-        assert_eq!(amd16["ray_reconstruction"], "off");
-
-        // Intel switches to XeSS and turns Ray Reconstruction off
-        let intel12 = ps5_pro_values_for(Some(GpuPresetProfile {
-            vendor_id: VENDOR_INTEL,
-            vram_bytes: 12 * gib,
-        }));
-        assert_eq!(intel12["upscaler"], "xess");
-        assert_eq!(intel12["frame_generator"], "xess");
-        assert_eq!(intel12["ray_reconstruction"], "off");
-
-        // Unknown / undetected GPU never forces Ray Reconstruction on blindly
-        let unknown = ps5_pro_values_for(None);
-        assert!(!unknown.contains_key("upscaler"));
-        assert!(!unknown.contains_key("frame_generator"));
-        assert_eq!(unknown["ray_reconstruction"], "off");
-        assert_eq!(unknown["texture_streaming_quality"], "medium");
-        assert_eq!(parse(&rewrite("", &unknown).unwrap()), unknown);
+    fn upscalers_that_are_gone_read_as_the_default() {
+        for gone in ["fsr", "xess", "FSR", "2", "3"] {
+            let temp = tempfile::tempdir().unwrap();
+            let dir = temp.path();
+            let text = format!("[picture]\r\nupscaler = {gone}\r\nupscaler_mode = quality\r\nframe_generator = {gone}\r\n");
+            atomic_write(&path(dir), text.as_bytes()).unwrap();
+            let kept = Values::from([("upscaler_mode".into(), "quality".into())]);
+            assert_eq!(load(dir).unwrap(), kept, "{gone}");
+            // The file can still be saved, and a new choice takes the place of the old one.
+            let saved = save(dir, &Values::from([("upscaler".into(), "dlss".into())])).unwrap();
+            assert_eq!(saved["upscaler"], "dlss");
+            assert_eq!(read_optional(&path(dir)).unwrap().matches("upscaler = ").count(), 1);
+        }
     }
 
     #[test]
     fn ps5_pro_has_max_ray_tracing_beside_ray_reconstruction() {
-        let card = |vendor_id, vram_bytes| Some(GpuPresetProfile { vendor_id, vram_bytes });
         for vram in [11 << 30, 16 << 30, 32 << 30] {
-            let pro = ps5_pro_values_for(card(VENDOR_NVIDIA, vram));
+            let pro = ps5_pro_values_for(vram);
             let picked = ["upscaler", "ray_reconstruction", "beer_rr"].map(|key| pro[key].as_str());
             assert_eq!(picked, ["dlss", "on", "on"]);
             assert!(pro.iter().all(|(key, value)| valid_choice(key, value)), "{pro:?}");
         }
-        for gpu in [None, card(VENDOR_NVIDIA, 8 << 30), card(VENDOR_AMD, 24 << 30), card(VENDOR_INTEL, 16 << 30)] {
-            let pro = ps5_pro_values_for(gpu);
+        for vram in [0, 8 << 30] {
+            let pro = ps5_pro_values_for(vram);
             assert_eq!((pro["ray_reconstruction"].as_str(), pro["beer_rr"].as_str()), ("off", "off"));
         }
         for console in ["series-s", "series-x"] {
@@ -876,7 +697,7 @@ mod tests {
 
     #[test]
     fn ps5_pro_changes_graphics_options_only() {
-        let nv16 = Some(GpuPresetProfile { vendor_id: VENDOR_NVIDIA, vram_bytes: 16 << 30 });
+        let vram = 16 << 30;
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
         // One line for every option that is no graphics quality, none of them the preset's own.
@@ -894,13 +715,13 @@ mod tests {
             assert!(own.contains_key(*key), "{key}");
         }
         let mut before = own.clone();
-        before.extend([("tree_quality", "high"), ("upscaler", "fsr")].map(|(key, value)| (key.into(), value.into())));
+        before.extend([("tree_quality", "high"), ("upscaler", "off")].map(|(key, value)| (key.into(), value.into())));
         atomic_write(&path(dir), rewrite("; mine\r\nnewer_key = 1\r\n", &before).unwrap().as_bytes()).unwrap();
-        let applied = apply_ps5_pro_preset_for(dir, nv16).unwrap();
+        let applied = apply_ps5_pro_preset_for(dir, vram).unwrap();
         for (key, value) in &own {
             assert_eq!(applied.get(key), Some(value), "{key} is the player's");
         }
-        for (key, value) in ps5_pro_values_for(nv16) {
+        for (key, value) in ps5_pro_values_for(vram) {
             assert!(PLAYERS_OWN.contains(&key.as_str()) || applied[&key] == value, "{key}");
         }
         assert!(!applied.contains_key("tree_quality"), "a graphics quality the preset does not name");
@@ -908,7 +729,7 @@ mod tests {
         assert!(text.contains("; mine") && text.contains("newer_key = 1"));
         // A player without choices of their own gets the preset's: 60 FPS, Reflex on.
         atomic_write(&path(dir), b"").unwrap();
-        assert_eq!(apply_ps5_pro_preset_for(dir, nv16).unwrap(), ps5_pro_values_for(nv16));
+        assert_eq!(apply_ps5_pro_preset_for(dir, vram).unwrap(), ps5_pro_values_for(vram));
         assert!(ps5_pro_preset_values().unwrap().keys().all(|key| !PLAYERS_OWN.contains(&key.as_str())));
     }
 
@@ -925,14 +746,10 @@ mod tests {
         atomic_write(&path(dir), original.as_bytes()).unwrap();
         let backup = dir.join("7952987A/settings-old.ini");
         atomic_write(&backup, b"older backup").unwrap();
-        let nv16 = Some(GpuPresetProfile {
-            vendor_id: VENDOR_NVIDIA,
-            vram_bytes: 16 * 1024 * 1024 * 1024,
-        });
         // The player's HDR and frame rate, and every line that is no graphics option, are kept.
         let mut expected = ps5_pro_values();
         expected.extend([("hdr", "on"), ("frame_rate", "30")].map(|(key, value)| (key.into(), value.into())));
-        assert_eq!(apply_ps5_pro_preset_for(dir, nv16).unwrap(), expected);
+        assert_eq!(apply_ps5_pro_preset_for(dir, 16 << 30).unwrap(), expected);
         assert!(has_settings_backup(dir).unwrap());
         assert_eq!(fs::read(&backup).unwrap(), original.as_bytes());
         let text = fs::read_to_string(path(dir)).unwrap();

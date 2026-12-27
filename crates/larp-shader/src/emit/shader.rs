@@ -5,7 +5,6 @@
 use super::bitcode::{Attr, Md, Module, Ty, V};
 use super::container::{self, Binding, Psv, SigElement};
 
-mod nonuniform;
 
 #[cfg(test)]
 thread_local! {
@@ -92,8 +91,8 @@ pub const TABLE_SLOT_MASK: u32 = 0x0fff_ffff;
 /// reads buffers through descriptors it picks from the view heap at an
 /// index it computes (SM 6.6 dynamic resources): a raw buffer of
 /// [`SLOT_STRIDES_COUNT`] dwords the host keeps, dword `i` the bytes per
-/// element of the buffer view at heap slot `i` (0: none or not a buffer,
-/// [`SLOT_STRIDE_CBV`]: a constant buffer on Radeon).
+/// element of the buffer view at heap slot `i` (0: none, a constant buffer
+/// or not a buffer).
 /// The console's descriptor holds that stride and its hardware multiplies
 /// the element index by it; the program's code does not say it, and the
 /// used-resource list only names what tables hold. A shader that has this
@@ -104,10 +103,6 @@ pub const SLOT_STRIDES: u8 = 255;
 pub const SLOT_STRIDES_COUNT: u32 = 1 << 21;
 /// Low bits of each [`SLOT_STRIDES`] dword holding the element stride.
 pub const VIEW_STRIDE_BITS: u32 = (1 << 30) - 1;
-/// A genuine Radeon CBV must be distinct from a texture or null slot.
-/// This value survives the stride mask, leaves both format flags clear,
-/// and lies above the D3D12 maximum buffer element stride (2048).
-pub const SLOT_STRIDE_CBV: u32 = VIEW_STRIDE_BITS;
 /// High bit of a [`SLOT_STRIDES`] dword: typed integer buffer view (`UINT`/`SINT`).
 pub const VIEW_INTEGER: u32 = 1 << 31;
 /// With [`VIEW_INTEGER`]: a signed (`SINT`) integer buffer format.
@@ -136,10 +131,9 @@ pub const SLOT_SHIFTS: u8 = 253;
 /// replacement that picks a structure from the view heap by a slot it reads
 /// from memory (a light record's) traces only a slot with it
 /// (`shaders/replace/trace_shadow_rays.hlsli` `shows_structure`): any other
-/// descriptor read as a structure is undefined, and on AMD RDNA 2 the walk
-/// took its bytes as a node address, page-faulted in the descriptor range
-/// and removed the device, or never ended and hung the GPU, at the world's
-/// first frames. No raw read goes through such a slot, so no offset takes it.
+/// descriptor read as a structure is undefined: the walk can take its bytes
+/// as a node address, page-fault and remove the device, or never end and hang
+/// the GPU. No raw read goes through such a slot, so no offset takes it.
 pub const SHIFT_STRUCTURE: u32 = 0x80;
 
 /// `t<SLOT_TABLES>` in [`ROOT_CBV_SPACE`] is a raw buffer of host view
@@ -393,8 +387,7 @@ pub(crate) struct Geometry {
 /// The null slot every host view heap keeps at its end (0: no limit). Shaders translated while
 /// it is set read that slot for any view index at or past it. A read past a heap's end is
 /// undefined: a host that caps its heap (NVIDIA at 1 000 000 views; a retail game's heap is
-/// larger) hung its GPU (GPU-based validation: "descriptor heap index out of bounds"), and AMD
-/// RDNA3 took a page fault and removed the device.
+/// larger) hung its GPU (GPU-based validation: "descriptor heap index out of bounds").
 static VIEW_LIMIT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// See [`VIEW_LIMIT`]: `null_slot` is the last slot of the host's view heap, kept null.
@@ -467,8 +460,6 @@ pub(crate) struct Shader {
     pub ordered_views: bool,
     /// Quad-masked pixel shader variant (`lower::QUAD_MASK`): injects `discard`.
     pub quad_mask: bool,
-    /// Every UAV globally coherent (`lower::coherent_views_enabled`).
-    pub coherent_views: bool,
     /// A compute shader with this thread-group size.
     pub threads: Option<[u32; 3]>,
     /// The wave size a compute shader requires (`WaveSize`).
@@ -502,16 +493,9 @@ impl Shader {
     /// from its flat index.
     ///
     /// Such a shader takes a host wave to hold a wave-aligned run of the
-    /// group's flat thread indices (`Lower::thread_id`). D3D12 drivers form
-    /// waves that way. Vulkan promises full subgroups only to a compute
-    /// shader whose group width is a multiple of the subgroup size, and
-    /// vkd3d-proton asks for them only then (`state.c`: `cs_workgroup_size[0]
-    /// % subgroup_size_alignment`); otherwise the lanes of a wave are the
-    /// driver's choice, two threads can take the same place in the group,
-    /// and the title's ray-tracing programs, which keep a stack per thread
-    /// in shared memory, never finish (seen
-    /// under Proton on an NVIDIA GPU: the submission stood on
-    /// the card until the title's watchdog ended the run).
+    /// group's flat thread indices (`Lower::thread_id`). Otherwise two threads
+    /// can take the same place in the group, and the title's ray-tracing
+    /// programs, which keep a stack per thread in shared memory, never finish.
     pub fn host_threads(&self) -> Option<[u32; 3]> {
         let t = self.threads?;
         Some(if self.flat_group() { [t.iter().product(), 1, 1] } else { t })
@@ -570,7 +554,6 @@ impl Shader {
             flags: 0,
             ordered_views: false,
             quad_mask: false,
-            coherent_views: false,
             threads: None,
             wave_size: None,
             group_base: false,
@@ -652,14 +635,10 @@ impl Shader {
         // A buffer offset or element index stays below 2 GiB of bytes.
         // Offsets the title computes from data wrap to near 2^32 (a record
         // before the first, `(x - 1) * stride`); the console reads zeros
-        // there and so does a host that bounds the access, but NVIDIA's
-        // card under vkd3d-proton adds such an offset to the buffer's
-        // address without bounding it: an MMU fault on memory that is no
-        // buffer's, a submission that never ends, and the title's watchdog
-        // (its breadcrumbs named a different program every run; the base
-        // project's pull requests 526 and 542 measured the same on an RTX
-        // 5090). Clamped, the access is still past every host buffer, which
-        // is bounded as before.
+        // there and so does a host that bounds the access; one that adds such
+        // an offset to the buffer's address without bounding it faults on
+        // memory that is no buffer's. Clamped, the access is still past every
+        // host buffer, which is bounded as before.
         let mut bounded_stack = [V::Const(0); 16];
         let bounded_heap: Vec<V>;
         let args = match opcode {
@@ -981,20 +960,6 @@ impl Shader {
         nonuniform: bool,
         props: (u32, u32),
     ) -> V {
-        // Decide before lane scalarization so the descriptor index survives on every lane.
-        let nonuniform = nonuniform::for_index(index, nonuniform);
-        let index = if self.pixel
-            && !nonuniform
-            && !matches!(index, V::Const(_))
-            && !super::lower::in_lane_pairs()
-            && super::lower::heap_first_lane_enabled()
-        {
-            self.flags |= flags::WAVE_OPS;
-            let i32t = self.t.i32;
-            self.op(block, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[index])
-        } else {
-            index
-        };
         // a view index past the host heap (`set_view_heap_limit`) reads its null slot instead
         let limit = heap_index_limit(sampler);
         // (as `dx.op.binary` UMin: a compare and select emitted here made the bitcode invalid)
@@ -1026,8 +991,6 @@ impl Shader {
         } else {
             props.0
         };
-        // (bit 14: globally coherent)
-        let props0 = if self.coherent_views && props0 & 0x1000 != 0 { props0 | 0x4000 } else { props0 };
         self.annotate(block, h, props0, props.1)
     }
 
@@ -1695,10 +1658,7 @@ impl Shader {
         self.m.named_md("dx.shaderModel", vec![sm]);
         self.m.named_md("dx.entryPoints", vec![entry]);
 
-        // dxil-spirv's structurizer (vkd3d-proton v3.1-83 and later) takes
-        // the module as the lowering made it, once every loop has one latch.
         self.m.single_latches();
-        self.m.shape_loops();
         let bitcode = self.m.write();
         let mut dxil = Vec::with_capacity(24 + bitcode.len());
         dxil.extend((kind << 16 | 0x66).to_le_bytes());

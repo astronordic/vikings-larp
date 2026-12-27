@@ -8,12 +8,9 @@
 //! `LARP_STORE_PROVENANCE`, `LARP_DEEP_BARRIERS`, `LARP_COPY_BATCH_BARRIERS`
 //! and `LARP_HOST_OFFLOCK_PREP` cause tree / barrier flicker and ships them
 //! default-off. Gating them on frame generation alone was not enough: the
-//! flicker also shows on AMD / Intel and on native frames when FG toggles
-//! mid-session, so they are off whatever frame generation does, and only an
-//! explicit `=1` turns one on.
-//!
-//! `LARP_RT_PARALLEL_BLAS` defaults on only on NVIDIA ([`rt_parallel_blas`]);
-//! `=1` opts AMD / Intel in, `=0` turns it off everywhere.
+//! flicker also shows on native frames when FG toggles mid-session, so they
+//! are off whatever frame generation does, and only an explicit `=1` turns
+//! one on.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -157,14 +154,13 @@ pub(crate) fn env_bool_default_off(cell: &OnceLock<bool>, var: &'static str, lab
     })
 }
 
-/// Whether frame generation (DLSS-G / MFG, FSR FG, XeFG, Streamline FG)
-/// currently runs: set by the presenters ([`set_fg_active`]) and read by
+/// Whether frame generation (DLSS-G / MFG) currently runs: set by the
+/// presenter ([`set_fg_active`]) and read by
 /// the HUD-less capture and the Ray Reconstruction VRAM guard.
 static FG_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Frame generation turned on (`true`) or off. Cheap to call every present:
-/// only a change is logged. Called by the
-/// presenters (`crate::dlssfg`, `crate::fsrfg`, `crate::xefg`).
+/// only a change is logged. Called by the presenter (`crate::dlssfg`).
 pub(crate) fn set_fg_active(on: bool) {
     if FG_ACTIVE.swap(on, Ordering::AcqRel) != on {
         tracing::info!(
@@ -321,13 +317,9 @@ pub(crate) fn host_bounded_reap() -> bool {
     env_bool_default_on(&ON, "LARP_HOST_BOUNDED_REAP", "bounded completion reaping")
 }
 
-/// Parallel BLAS/TLAS batches & deferred RT barriers
-/// (`LARP_RT_PARALLEL_BLAS`). Default ON on NVIDIA only: the deferred RT
-/// barriers lean on NVIDIA's acceleration-structure ordering, and AMD /
-/// Intel drivers have shown BVH corruption with them. `1` opts AMD / Intel
-/// in, `0` turns it off everywhere. The vendor is read each call
-/// ([`larp_shader::emit::host_nvidia`], one atomic load), so a call made
-/// before the device is up cannot latch the wrong default.
+/// Parallel BLAS/TLAS batches & deferred RT barriers (default ON; `0`/`off`
+/// disables). The deferred barriers lean on NVIDIA's acceleration-structure
+/// ordering.
 #[inline]
 pub(crate) fn rt_parallel_blas() -> bool {
     static CHOICE: OnceLock<Explicit> = OnceLock::new();
@@ -335,18 +327,11 @@ pub(crate) fn rt_parallel_blas() -> bool {
         let choice = explicit(std::env::var("LARP_RT_PARALLEL_BLAS").ok().as_deref());
         tracing::info!(
             ?choice,
-            "perf: parallel BLAS/TLAS batches & deferred RT barriers \
-             (LARP_RT_PARALLEL_BLAS, default on NVIDIA only; 1 opts AMD/Intel in)"
+            "perf: parallel BLAS/TLAS batches & deferred RT barriers (LARP_RT_PARALLEL_BLAS, default on)"
         );
         choice
     });
-    parallel_blas_on(choice, larp_shader::emit::host_nvidia())
-}
-
-/// [`rt_parallel_blas`]'s policy: the user's choice, else on for NVIDIA.
-#[inline]
-fn parallel_blas_on(choice: Explicit, nvidia: bool) -> bool {
-    resolve(choice, nvidia)
+    resolve(choice, true)
 }
 
 /// Cached GPU_UPLOAD LiveBuffer for RT bottom-level tables (default ON; `0`/`off` disables).
@@ -579,7 +564,7 @@ pub(crate) fn registry_reads_stand() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Explicit, explicit, flag_on, parallel_blas_on, resolve, twin_ledger_on};
+    use super::{Explicit, explicit, flag_on, resolve, twin_ledger_on};
     use std::ffi::OsStr;
 
     #[test]
@@ -618,15 +603,6 @@ mod tests {
             assert!(!resolve(Explicit::Off, default));
             assert_eq!(resolve(Explicit::Auto, default), default);
         }
-    }
-
-    #[test]
-    fn parallel_blas_defaults_on_nvidia_only_and_one_opts_others_in() {
-        assert!(parallel_blas_on(explicit(None), true), "NVIDIA keeps parallel BLAS by default");
-        assert!(!parallel_blas_on(explicit(None), false), "AMD / Intel default off");
-        assert!(parallel_blas_on(explicit(Some("1")), false), "1 opts AMD / Intel in");
-        assert!(!parallel_blas_on(explicit(Some("0")), true), "0 turns NVIDIA off");
-        assert!(!parallel_blas_on(explicit(Some("off")), false));
     }
 
     #[test]

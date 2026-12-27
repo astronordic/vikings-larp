@@ -55,7 +55,6 @@ fn message(error: &str, webview: bool) -> String {
 
 /// Says why the launcher ends. There is no window to show it in, and a program without a console
 /// would end in silence.
-#[cfg(windows)]
 pub fn show_error(error: &str) {
     use windows::{
         Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW},
@@ -67,11 +66,6 @@ pub fn show_error(error: &str) {
     unsafe {
         MessageBoxW(None, &text, w!("vikings-larp"), MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST);
     }
-}
-
-#[cfg(not(windows))]
-pub fn show_error(error: &str) {
-    eprintln!("{}", message(error, tauri::webview_version().is_ok()));
 }
 
 #[cfg(test)]

@@ -1254,7 +1254,6 @@ fn memory_patcher(o: Options, gate: &Gate) {
 mod tests {
     use super::Gate;
 
-    #[cfg(windows)]
     #[test]
     fn deferred_patcher_waits_for_the_loader_and_restores_code_protection() {
         use super::{BUILDS, CAVE2, FOV_HOOK, Options, VirtualAlloc, VirtualProtect, peek};
@@ -1326,7 +1325,6 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
     #[test]
     fn denied_write_closes_the_gate_without_copying() {
         let gate = Gate::new();
@@ -1406,7 +1404,6 @@ mod tests {
         assert!(!usable.is_empty() && usable.iter().all(|a| *a < HIGH_BASE), "nothing fits above: {:#x?}", usable.first());
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_game_at_the_top_of_the_address_space_still_gets_its_memory() {
         // A header with only the image size; alloc_near reads nothing else.

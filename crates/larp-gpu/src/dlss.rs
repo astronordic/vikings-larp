@@ -1,4 +1,4 @@
-//! NVIDIA DLSS or AMD FSR in place of the title's FidelityFX upscaler
+//! NVIDIA DLSS in place of the title's FidelityFX upscaler
 //! (on by default; `LARP_UPSCALER=off` leaves the title as it is).
 //!
 //! The title calls FidelityFX through four imports of
@@ -6,24 +6,20 @@
 //! [`destroy_context`], [`query`] and [`dispatch`] in their slots, so the
 //! console's FidelityFX code never runs. The descriptions are FidelityFX's
 //! public API (`ffx_api.h`, `ffx_upscale.h`): a context is an object of
-//! ours, made for DLSS or for FSR ([`crate::fsr`]) as the upscaler taken
-//! when the title makes it. On a DLSS context the jitter queries are
-//! answered as FSR answers them, and a dispatch is a DLSS evaluation
-//! recorded into the title's host list where the dispatch stands; on an
-//! FSR context both are AMD's runtime's. The title picks the FidelityFX path
-//! only on a Series S; `apps/larp` detours its pick, after [`prepare`]
-//! or [`crate::fsr::prepare`] said one of the two is ready.
+//! ours. The jitter queries are answered as FidelityFX's own upscaler
+//! answers them, and a dispatch is a DLSS evaluation recorded into the
+//! title's host list where the dispatch stands. The title picks the
+//! FidelityFX path only on a Series S; `apps/larp` detours its pick, after
+//! [`prepare`] said DLSS is ready.
 //!
-//! Which upscaler answers (the title's own, DLSS or FSR), and at what part
-//! of the output size the title renders for DLSS or FSR, is asked for at any
-//! time ([`ask_upscaler`], [`ask_scale`]: the layer's settings) and taken up
-//! where the title takes up its own
-//! settings: at its start and at its frame reset, which makes the
-//! render-size targets, the upscaler and its context again from sizes it
-//! asks for anew: every reset
-//! destroys the title's FidelityFX context and makes it again (its callback
-//! 18, "FidelityFX upscaler (FSR)"), so a change between DLSS and FSR is
-//! a context of the other kind. The reset's
+//! Which upscaler answers (the title's own or DLSS), and at what part of
+//! the output size the title renders for DLSS, is asked for at any time
+//! ([`ask_upscaler`], [`ask_scale`]: the layer's settings) and taken up
+//! where the title takes up its own settings: at its start and at its frame
+//! reset, which makes the render-size targets, the upscaler and its context
+//! again from sizes it asks for anew: every reset destroys the title's
+//! FidelityFX context and makes it again (its callback 18, "FidelityFX
+//! upscaler (FSR)"). The reset's
 //! callback that sets those sizes is detoured ([`resetting`]) and what is
 //! asked is taken there, so every size the reset reads is the new one and
 //! none read before it is; outside a reset the title is answered as it was
@@ -63,19 +59,17 @@ mod menu;
 mod sanitize;
 pub mod nr;
 
-/// The title's upscaler is answered by DLSS or FSR where the host has one
-/// (checked when the title loads; with neither, the title keeps its own).
+/// The title's upscaler is answered by DLSS where the host has it (checked
+/// when the title loads; without it, the title keeps its own).
 /// `LARP_UPSCALER=off` leaves the title's own, unhooked.
 pub fn wanted() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var("LARP_UPSCALER").map_or(true, |v| !v.trim().eq_ignore_ascii_case("off")))
 }
 
-/// The upscalers: the title's own (TAA2), DLSS, FSR, XeSS.
+/// The upscalers: the title's own (TAA2), DLSS.
 pub const OWN: u32 = 0;
 pub const DLSS: u32 = 1;
-pub const FSR: u32 = 2;
-pub const XESS: u32 = 3;
 /// Asked for: the default ([`ask_upscaler`]).
 const DEFAULT: u32 = u32::MAX;
 
@@ -90,9 +84,6 @@ static TAKEN: AtomicU64 = AtomicU64::new(NOT_TAKEN);
 const NOT_TAKEN: u64 = u64::MAX;
 const UPSCALER_SHIFT: u32 = 32;
 
-/// Why DLSS, FSR and XeSS, by their number less one, cannot answer in this run.
-static MISSING: [OnceLock<String>; 3] = [const { OnceLock::new() }; 3];
-
 /// The title's request for its frame reset (`g_frame_reset_request`, a
 /// byte), as an address; 0 where the reset is not hooked, and what is asked
 /// later than the start is then for the next start.
@@ -102,29 +93,19 @@ static RESET_REQUEST: AtomicUsize = AtomicUsize::new(0);
 /// ([`render_frame_begins`]); without them the request is not raised.
 static RENDER_THREAD: AtomicBool = AtomicBool::new(false);
 
-/// Why neither DLSS nor FSR answers in this run, where neither can.
+/// Why DLSS does not answer in this run, where it cannot.
 static NOT_USED: OnceLock<String> = OnceLock::new();
 
 /// Tile edge used by the title's spatial filters and sixteenth-size targets.
 const GRID: i32 = 16;
 
-/// Whether `upscaler` can answer in this run.
-fn ready(upscaler: u32) -> bool {
-    match upscaler {
-        DLSS => NGX.get().is_some(),
-        FSR => crate::fsr::ready(),
-        XESS => crate::xess::ready(),
-        _ => true,
-    }
+/// Whether DLSS can answer in this run.
+fn ready() -> bool {
+    NGX.get().is_some()
 }
 
 fn name(upscaler: u32) -> &'static str {
-    match upscaler {
-        DLSS => "DLSS",
-        FSR => "FSR",
-        XESS => "XeSS",
-        _ => "the title's own",
-    }
+    if upscaler == DLSS { "DLSS" } else { "the title's own" }
 }
 
 /// The upscaler of what is asked or taken.
@@ -132,15 +113,10 @@ fn upscaler_of(taken: u64) -> u32 {
     (taken >> UPSCALER_SHIFT) as u32
 }
 
-/// The upscaler asked for, as it can answer: the default is DLSS where it
-/// is ready, else FSR where it is, else the title's own; one asked that is
-/// not ready leaves the title's own ([`status`] says why).
+/// The upscaler asked for, as it can answer: DLSS, the default, where it is
+/// ready, else the title's own ([`status`] says why).
 fn asked_upscaler() -> u32 {
-    match ASKED_UPSCALER.load(Relaxed) {
-        DEFAULT => [DLSS, FSR].into_iter().find(|&u| ready(u)).unwrap_or(OWN),
-        u if ready(u) => u,
-        _ => OWN,
-    }
+    if ASKED_UPSCALER.load(Relaxed) != OWN && ready() { DLSS } else { OWN }
 }
 
 /// Whether the next frame reset will use an external temporal upscaler.
@@ -151,8 +127,8 @@ pub fn external_requested() -> bool {
 }
 
 /// Whether the sharpness the title gives its textures by hand (`manual_mip_bias`: -1.5 levels on
-/// Series S, 0 on Series X), beside what its upscaler asks for, is left out: always under DLSS, FSR
-/// and XeSS. Made for the console's own upscaler, it draws fine patterns too sharp for ours, as
+/// Series S, 0 on Series X), beside what its upscaler asks for, is left out: always under DLSS.
+/// Made for the console's own upscaler, it draws fine patterns too sharp for ours, as
 /// stripes and dots that change with every frame. `LARP_TITLE_MIP_BIAS=1` keeps the title's.
 pub fn leaves_out_mip_bias() -> bool {
     static KEPT: OnceLock<bool> = OnceLock::new();
@@ -236,24 +212,16 @@ fn native_fallback(taken: u64) -> bool {
         && f32::from_bits(taken as u32) == QUALITY
 }
 
-/// Asks for an upscaler: [`OWN`], [`DLSS`] or [`FSR`]; `None` (or any other
-/// number) for the default. From any thread, taken at the title's frame
+/// Asks for an upscaler: [`OWN`] or [`DLSS`]; `None` (or any other number)
+/// for the default. From any thread, taken at the title's frame
 /// reset (module comment).
 pub fn ask_upscaler(which: Option<u32>) {
-    let which = which.filter(|w| matches!(*w, OWN | DLSS | FSR | XESS)).unwrap_or(DEFAULT);
+    let which = which.filter(|w| matches!(*w, OWN | DLSS)).unwrap_or(DEFAULT);
     if crate::rrraw::state::boot_mode() && which != DLSS {
         tracing::warn!("changing the upscaler while Beer RR raw is armed requires a restart");
         return;
     }
     ASKED_UPSCALER.store(which, Relaxed);
-}
-
-/// `upscaler` ([`DLSS`] or [`FSR`]) cannot answer in this run: why, for
-/// [`status`].
-pub fn missing(upscaler: u32, why: &str) {
-    if let Some(slot) = upscaler.checked_sub(1).and_then(|i| MISSING.get(i as usize)) {
-        let _ = slot.set(why.to_owned());
-    }
 }
 
 /// Asks for a render size of `scale` of the output size (see
@@ -279,7 +247,7 @@ pub fn render_thread_hooked() {
     RENDER_THREAD.store(true, Relaxed);
 }
 
-/// Neither DLSS nor FSR can answer in this run: why, for [`status`].
+/// DLSS cannot answer in this run: why, for [`status`].
 pub fn not_used(why: &str) {
     let _ = NOT_USED.set(why.to_owned());
 }
@@ -289,26 +257,16 @@ pub fn live() -> bool {
     NOT_USED.get().is_none() && RESET_REQUEST.load(Relaxed) != 0 && RENDER_THREAD.load(Relaxed)
 }
 
-fn unavailable(asked: u32, why: &str, missing: &[OnceLock<String>]) -> String {
-    let detail = asked.checked_sub(1).and_then(|i| missing.get(i as usize)).and_then(OnceLock::get);
-    match detail {
-        Some(error) => format!("Not there: {why}. {}: {error}.", name(asked)),
-        None => format!("Not there: {why}."),
-    }
-}
-
 /// For the settings menu: how the upscaler stands against what was asked
-/// for: which answers (and FSR's version), why one asked is not there, or
-/// when what is asked is taken; empty with nothing to say.
+/// for: that DLSS answers, why it is not there, or when what is asked is
+/// taken; empty with nothing to say.
 pub fn status() -> String {
     if let Some(why) = NOT_USED.get() {
-        return unavailable(ASKED_UPSCALER.load(Relaxed), why, &MISSING);
+        return format!("Not there: {why}.");
     }
     let mut said = Vec::new();
-    let asked = ASKED_UPSCALER.load(Relaxed);
-    if matches!(asked, DLSS | FSR | XESS) && !ready(asked) {
-        let why = MISSING[asked as usize - 1].get().map_or("not readied", String::as_str);
-        said.push(format!("{} not there: {why}.", name(asked)));
+    if ASKED_UPSCALER.load(Relaxed) == DLSS && !ready() {
+        said.push("DLSS not there: not readied.".to_owned());
     }
     match TAKEN.load(Relaxed) {
         taken if taken != NOT_TAKEN && taken != asked_for() => {
@@ -317,12 +275,11 @@ pub fn status() -> String {
         taken if taken != NOT_TAKEN && native_fallback(taken) => {
             said.push("Series S native mode unavailable. Using Quality.".to_owned());
         }
-        taken => match upscaler_of(if taken == NOT_TAKEN { asked_for() } else { taken }) {
-            DLSS => said.push("DLSS answers.".to_owned()),
-            FSR => said.push(crate::fsr::version().map_or("FSR answers.".to_owned(), |v| format!("FSR {v} answers."))),
-            XESS => said.push(crate::xess::version().map_or("XeSS answers.".to_owned(), |v| format!("XeSS {v} answers."))),
-            _ => {}
-        },
+        taken => {
+            if upscaler_of(if taken == NOT_TAKEN { asked_for() } else { taken }) == DLSS {
+                said.push("DLSS answers.".to_owned());
+            }
+        }
     }
     said.join(" ")
 }
@@ -354,8 +311,7 @@ pub fn render_frame_begins() {
 }
 
 /// The upscaler that answers as the title was last told, or as asked
-/// before it was told anything (for the settings menu): [`OWN`], [`DLSS`]
-/// or [`FSR`].
+/// before it was told anything (for the settings menu): [`OWN`] or [`DLSS`].
 pub(crate) fn upscaler() -> u32 {
     upscaler_of(selection())
 }
@@ -367,7 +323,7 @@ fn selection() -> u64 {
     }
 }
 
-/// DLSS or FSR answers as the title was last told, or as asked before it
+/// DLSS answers as the title was last told, or as asked before it
 /// was told anything (for the settings menu).
 pub(crate) fn on() -> bool {
     upscaler() != OWN
@@ -406,7 +362,7 @@ pub fn resetting() {
     }
 }
 
-/// DLSS or FSR answers in place of the title's own upscaler (for the
+/// DLSS answers in place of the title's own upscaler (for the
 /// detour of its pick): the layer answers the title's FidelityFX path.
 pub fn answers() -> bool {
     NOT_USED.get().is_none() && upscaler_of(taken()) != OWN
@@ -748,8 +704,7 @@ fn wide(s: &str) -> Vec<u16> {
 
 /// The folders the registry names for NGX's core, in the order NVIDIA's
 /// own loader reads them (`nvsdk_ngx_loader.h`): the driver's keys (a
-/// driver installed into the driver store), then the older location, which
-/// is the one Wine and Proton set. The loader's first source, a query of
+/// driver installed into the driver store), then the older location. The loader's first source, a query of
 /// the adapter for the same path, is not made.
 fn core_folders() -> Vec<String> {
     [
@@ -1002,9 +957,6 @@ fn rr_runtime_present(model: Option<&str>) -> bool {
 pub fn prepare() -> Result<String, String> {
     let _zone = larp_tracy::zone!("upscaler: prepare");
     let host = crate::host::host().ok_or("no host D3D12 device")?;
-    if !larp_shader::emit::host_nvidia() {
-        return Err("DLSS requires an NVIDIA adapter".to_owned());
-    }
     let (module, core) = load_core()?;
     let init = export(module, c"NVSDK_NGX_D3D12_Init_ProjectID")?;
     let get_capability = export(module, c"NVSDK_NGX_D3D12_GetCapabilityParameters")?;
@@ -1145,7 +1097,7 @@ pub fn prepare() -> Result<String, String> {
 pub fn mode_picked(picked: u32, answered: u32) {
     static SAID: AtomicBool = AtomicBool::new(false);
     if picked != answered && !SAID.swap(true, Relaxed) {
-        tracing::debug!(picked, answered, "upscaler: the title's mode pick answered with FidelityFX in place of its own, run by DLSS or FSR");
+        tracing::debug!(picked, answered, "upscaler: the title's mode pick answered with FidelityFX in place of its own, run by DLSS");
     }
     FORCED.fetch_add(u64::from(picked != answered), Relaxed);
 }
@@ -1292,10 +1244,6 @@ struct Context {
     rr_ahead: AtomicBool,
     dispatches: AtomicU64,
     last_rr: Mutex<Option<RrPicture>>,
-    /// Made for FSR: the runtime's side ([`crate::fsr`]); none, for DLSS.
-    fsr: Option<crate::fsr::Context>,
-    /// Made for XeSS: the runtime's side ([`crate::xess`]).
-    xess: Option<crate::xess::Context>,
 }
 
 /// The contexts the title has now.
@@ -1523,11 +1471,7 @@ fn read<T: Copy>(desc: *const u8, offset: usize) -> T {
     unsafe { desc.add(offset).cast::<T>().read_unaligned() }
 }
 
-/// `ffxCreateContext(context, description, allocator)`: a context for the
-/// upscaler taken ([`upscaler_of`]), fixed for its life; with the title's
-/// own taken (the title took the FidelityFX path itself), for the default.
-/// A context is written whatever the runtime answered: the title does not
-/// test the result (`gctx_ffx_fsr_create_context_q`).
+/// `ffxCreateContext(context, description, allocator)`: a context for DLSS.
 pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8, _alloc: *const c_void) -> u32 {
     let _zone = larp_tracy::zone!("upscaler: create context");
     if context.is_null() || desc.is_null() {
@@ -1537,21 +1481,6 @@ pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8
         once_unknown("create", header_type(desc));
         return FFX_UNKNOWN_DESCTYPE;
     }
-    let upscaler = match upscaler_of(taken()) {
-        OWN => [DLSS, FSR].into_iter().find(|&u| ready(u)).unwrap_or(DLSS),
-        u => u,
-    };
-    let (fsr, xess, code) = match upscaler {
-        FSR => {
-            let (fsr, code) = crate::fsr::create(desc);
-            (Some(fsr), None, code)
-        }
-        XESS => {
-            let (xess, code) = crate::xess::create(desc);
-            (None, Some(xess), code)
-        }
-        _ => (None, None, FFX_OK),
-    };
     let ctx = Context {
         flags: read(desc, 0x10),
         max_render: [read(desc, 0x14), read(desc, 0x18)],
@@ -1561,11 +1490,8 @@ pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8
         rr_ahead: AtomicBool::new(false),
         dispatches: AtomicU64::new(0),
         last_rr: Mutex::new(None),
-        fsr,
-        xess,
     };
     tracing::info!(
-        upscaler = name(upscaler),
         flags = format_args!("{:#x}", ctx.flags),
         hdr = ctx.flags & FFX_HDR != 0,
         depth_inverted = ctx.flags & FFX_DEPTH_INVERTED != 0,
@@ -1574,18 +1500,16 @@ pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8
         max_upscale = format_args!("{}x{}", ctx.max_upscale[0], ctx.max_upscale[1]),
         "upscaler: the title made its FidelityFX context"
     );
-    if upscaler == DLSS {
-        crate::rr::make_ahead();
-        menu::make_ahead();
-    }
+    crate::rr::make_ahead();
+    menu::make_ahead();
     let ctx = Arc::new(ctx);
-    if upscaler == DLSS && crate::enabled_by_default("LARP_UPSCALER_AHEAD") {
+    if crate::enabled_by_default("LARP_UPSCALER_AHEAD") {
         make_ahead(&ctx);
     }
     // SAFETY: the title's slot for the context.
     unsafe { context.write(Arc::into_raw(ctx).cast_mut().cast()) };
     OPEN.fetch_add(1, Relaxed);
-    code
+    FFX_OK
 }
 
 /// `ffxDestroyContext(context, allocator)`.
@@ -1756,7 +1680,7 @@ fn feature_ahead(host: &crate::host::Host, ngx: &Ngx, ctx: &Arc<Context>, reques
     true
 }
 
-/// FSR's Halton number (`ffx_fsr3upscaler.cpp` `halton`).
+/// The Halton number of FidelityFX's jitter (`ffx_fsr3upscaler.cpp` `halton`).
 fn halton(index: i32, base: i32) -> f32 {
     let (mut f, mut result) = (1.0f32, 0.0f32);
     let mut current = index;
@@ -1768,29 +1692,10 @@ fn halton(index: i32, base: i32) -> f32 {
     result
 }
 
-/// `ffxQuery(context, description)`: on an FSR context the runtime's
-/// answer ([`crate::fsr::query`]), else answered here.
-pub extern "system" fn query(context: *mut *mut c_void, desc: *mut u8) -> u32 {
+/// `ffxQuery(context, description)`.
+pub extern "system" fn query(_context: *mut *mut c_void, desc: *mut u8) -> u32 {
     if desc.is_null() {
         return FFX_PARAMETER;
-    }
-    // SAFETY: the title's slot, holding what `create_context` wrote.
-    let ctx = if context.is_null() { std::ptr::null_mut() } else { unsafe { context.read() } };
-    if !ctx.is_null() {
-        // SAFETY: made by `create_context`, alive until the title destroys
-        // it.
-        let ctx = unsafe { &*ctx.cast::<Context>() };
-        if let Some(fsr) = &ctx.fsr
-            && let Some(code) = crate::fsr::query(fsr, desc)
-        {
-            let i = match header_type(desc) {
-                QUERY_PHASE_COUNT => 0,
-                QUERY_JITTER_OFFSET => 1,
-                _ => 2,
-            };
-            QUERIES[i].fetch_add(1, Relaxed);
-            return code;
-        }
     }
     let desc = desc.cast_const();
     match header_type(desc) {
@@ -1802,7 +1707,7 @@ pub extern "system" fn query(context: *mut *mut c_void, desc: *mut u8) -> u32 {
             if render == 0 || out.is_null() {
                 return FFX_PARAMETER;
             }
-            // As FSR: 8 times the ratio of pixel areas.
+            // As FidelityFX: 8 times the ratio of pixel areas.
             let count = (8.0f32 * (display as f32 / render as f32).powf(2.0)) as i32;
             // SAFETY: the title's out pointer.
             unsafe { out.write(count) };
@@ -2732,7 +2637,7 @@ fn input(list: &crate::host::HostList, resource: This) -> Option<*mut c_void> {
     input_resource(list, resource).map(ID3D12Resource::as_raw)
 }
 
-/// As [`input`], the host copy itself (for [`crate::fsr`]).
+/// As [`input`], the host copy itself.
 pub(crate) fn input_resource<'a>(list: &crate::host::HostList, resource: This) -> Option<&'a ID3D12Resource> {
     resolved_input(list, resource, crate::resource::alias_of(resource))
 }
@@ -2760,58 +2665,46 @@ pub(crate) fn resolved_input<'a>(
     crate::resource::host_resource(resource)
 }
 
-/// Whether FSR and XeSS read cleaned inputs, as DLSS does (`LARP_UPSCALER_SANITIZE`, default on;
-/// `LARP_DLSS_SANITIZE=0` turns the cleaning off for all three).
-fn cleans_for_others() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = crate::renderopt::enabled_by_default("LARP_UPSCALER_SANITIZE");
-        tracing::info!(on, "upscaler: FSR and XeSS read cleaned colour and motion vectors, as DLSS does (LARP_UPSCALER_SANITIZE)");
-        on
-    })
-}
-
-/// The area of the motion vectors an upscaler reads, by the title's context flags.
-fn vector_area(ctx_flags: u32, render: [u32; 2], upscale: [u32; 2]) -> [u32; 2] {
-    if ctx_flags & FFX_DISPLAY_RESOLUTION_MV != 0 { upscale } else { render }
-}
-
-/// The colour and the motion vectors a dispatch hands FSR or XeSS, without
-/// their broken texels ([`sanitize`]): FSR makes a NaN black, and what either
-/// keeps in its history stays in the picture. `None` for one that is bound as
-/// it is. Both are in a layout compute shaders read, the copies as well.
-pub(crate) fn cleaned_inputs(
-    list: &crate::host::HostList,
-    state: &mut crate::draw::State,
-    ctx_flags: u32,
-    color: &ID3D12Resource,
-    vectors: &ID3D12Resource,
-    render: [u32; 2],
-    upscale: [u32; 2],
-) -> [Option<ID3D12Resource>; 2] {
-    if !cleans_for_others() {
-        return [None, None];
-    }
-    let area = vector_area(ctx_flags, render, upscale);
-    let (color, vectors) = sanitize::record_pair(list, state, color.as_raw(), render, vectors.as_raw(), area);
-    // SAFETY: a pooled copy, alive: the list holds it until it has run.
-    [color, vectors].map(|copy| copy.and_then(|raw| unsafe { ID3D12Resource::from_raw_borrowed(&raw) }.cloned()))
-}
-
 /// The output's host copy: the title hands its upscaler an output in the
 /// unordered access layout.
 fn output(list: &crate::host::HostList, resource: This) -> Option<*mut c_void> {
-    output_resource(list, resource).map(ID3D12Resource::as_raw)
-}
-
-/// As [`output`], the host copy itself (for [`crate::fsr`]).
-pub(crate) fn output_resource<'a>(list: &crate::host::HostList, resource: This) -> Option<&'a ID3D12Resource> {
     const UNORDERED_ACCESS: u32 = 0x8;
     if resource.is_null() {
         return None;
     }
     crate::list::uses(list, resource, UNORDERED_ACCESS);
-    crate::resource::host_resource(resource)
+    crate::resource::host_resource(resource).map(ID3D12Resource::as_raw)
+}
+
+/// `FfxApiResourceState`: the state a resource named in a description is in.
+const STATE_UNORDERED_ACCESS: u32 = 1 << 1;
+const STATE_COMPUTE_READ: u32 = 1 << 2;
+const STATE_PIXEL_READ: u32 = 1 << 3;
+const STATE_COPY_SRC: u32 = 1 << 4;
+const STATE_COPY_DEST: u32 = 1 << 5;
+const STATE_RENDER_TARGET: u32 = 1 << 8;
+const STATE_DEPTH_ATTACHMENT: u32 = 1 << 9;
+const STATE_COMMON: u32 = 1 << 0;
+
+/// `FfxApiResourceState` bits of a texture as the legacy D3D12 states of the
+/// same meaning (`ffxGetDX12StateFromResourceState`). A texture may combine
+/// read states, but a write layout stands alone. Neither an unsupported bit
+/// nor an empty state means COMMON (bit 0).
+fn texture_legacy_state(state: u32) -> Option<u32> {
+    const READS: [(u32, u32); 3] =
+        [(STATE_COMPUTE_READ, 0x40), (STATE_PIXEL_READ, 0x80), (STATE_COPY_SRC, 0x800)];
+    match state {
+        STATE_COMMON => Some(0),
+        STATE_UNORDERED_ACCESS => Some(0x8),
+        STATE_COPY_DEST => Some(0x400),
+        STATE_RENDER_TARGET => Some(0x4),
+        STATE_DEPTH_ATTACHMENT => Some(0x10),
+        _ => {
+            let known = READS.iter().fold(0, |bits, (bit, _)| bits | bit);
+            (state != 0 && state & !known == 0)
+                .then(|| READS.iter().filter(|(bit, _)| state & bit != 0).fold(0, |s, (_, legacy)| s | legacy))
+        }
+    }
 }
 
 // Adapted from ZerefDragnee1l's LarpCity #1558. The title can leave the
@@ -2819,12 +2712,12 @@ pub(crate) fn output_resource<'a>(list: &crate::host::HostList, resource: This) 
 // transitions on title textures must be recorded as enhanced barriers.
 const MASK_READ: u32 = 0x40; // D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
 const MASK_OFFSET: usize = 0xD8;
-const MASK_STATE: usize = MASK_OFFSET + std::mem::offset_of!(crate::ffx::Resource, state);
-const _: () = assert!(MASK_STATE == 0x100);
+/// `state` in `FfxApiResource`, after the resource and its description.
+const RESOURCE_STATE: usize = 0x28;
+const MASK_STATE: usize = MASK_OFFSET + RESOURCE_STATE;
 // The title's transparency/composition mask (rain, particles, vehicle glass), as LMB v0.7.0 reads it.
 const TRANSPARENCY_OFFSET: usize = 0x108;
-const TRANSPARENCY_STATE: usize = TRANSPARENCY_OFFSET + std::mem::offset_of!(crate::ffx::Resource, state);
-const _: () = assert!(TRANSPARENCY_STATE == 0x130);
+const TRANSPARENCY_STATE: usize = TRANSPARENCY_OFFSET + RESOURCE_STATE;
 
 fn rr_mask_format(
     desc: &windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC,
@@ -2925,7 +2818,7 @@ fn reactive_input<T, F: Fn(u32, u32)>(
     input: impl FnOnce() -> Option<T>,
 ) -> (Option<T>, Option<RestoreMask<F>>) {
     let Some(state) = state else { return (None, None) };
-    let Some(before) = crate::ffx::texture_legacy_state(state) else {
+    let Some(before) = texture_legacy_state(state) else {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
             tracing::warn!(
@@ -2947,9 +2840,8 @@ fn reactive_input<T, F: Fn(u32, u32)>(
     }
 }
 
-/// `ffxDispatch(context, description)`: on an FSR context the runtime's
-/// dispatch ([`crate::fsr::dispatch`]), else DLSS evaluated where the
-/// title's list stands.
+/// `ffxDispatch(context, description)`: DLSS evaluated where the title's
+/// list stands.
 pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
     let _zone = larp_tracy::zone!("upscaler: evaluate");
     if context.is_null() || desc.is_null() {
@@ -2975,7 +2867,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     let title_transparency = resource(TRANSPARENCY_OFFSET);
     let jitter = signed_jitter(
         [read(desc, 0x168), read(desc, 0x16C)],
-        dlss_negates(ctx.fsr.is_some(), ctx.xess.is_some(), NGX.get().map(|ngx| ngx.negate_jitter)),
+        NGX.get().is_some_and(|ngx| ngx.negate_jitter),
     );
     let raw_scale: [f32; 2] = [read(desc, 0x170), read(desc, 0x174)];
     let render: [u32; 2] = [read(desc, 0x178), read(desc, 0x17C)];
@@ -2988,7 +2880,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         sanitize_inputs(jitter, raw_scale, raw_frame_ms, raw_pre_exposure);
     let reset = read::<u8>(desc, 0x198) != 0;
     let dispatch_flags: u32 = read(desc, 0x1AC);
-    if dispatch_flags != 0 && ctx.fsr.is_none() && ctx.xess.is_none() {
+    if dispatch_flags != 0 {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
             tracing::warn!(flags = format_args!("{dispatch_flags:#x}"), "DLSS: a dispatch has FidelityFX flags DLSS has no input for (said once)");
@@ -3016,13 +2908,6 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 pre_exposure,
                 reset,
                 exposure_given = !exposure.is_null(),
-                upscaler = if ctx.fsr.is_some() {
-                    "FSR"
-                } else if ctx.xess.is_some() {
-                    "XeSS"
-                } else {
-                    "DLSS"
-                },
                 "upscaler: the title's first upscaler dispatch"
             );
         }
@@ -3038,64 +2923,6 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         raw_pre_exposure,
         raw_frame_ms,
     );
-    if let Some(fsr) = &ctx.fsr {
-        return crate::fsr::dispatch(fsr, ctx.flags, desc, title_list);
-    }
-    if let Some(xess) = &ctx.xess {
-        let mut code = FFX_ERROR;
-        let mut ran = false;
-        crate::list::with_state(title_list, |list, state| {
-            ran = true;
-            let asked = crate::xess::Dispatch {
-                color,
-                depth,
-                vectors,
-                exposure,
-                output: out,
-                jitter,
-                vectors_scale: scale,
-                render,
-                upscale,
-                pre_exposure,
-                reset,
-            };
-            let Ok(recorded) = crate::xess::dispatch(xess, list, state, &asked) else {
-                crate::dlssfg::missed_upscale(Some(title_list));
-                return;
-            };
-            code = FFX_OK;
-            crate::dlssfg::dispatched(
-                list,
-                title_list,
-                &crate::dlssfg::Dispatched {
-                    depth,
-                    vectors,
-                    render,
-                    upscale,
-                    vectors_scale: scale,
-                    jitter: recorded.jitter,
-                    reset: recorded.reset,
-                    planes: [read(desc, 0x19C), read(desc, 0x1A0)],
-                    fov: read(desc, 0x1A4),
-                    depth_inverted: ctx.flags & FFX_DEPTH_INVERTED != 0,
-                    vectors_jittered: ctx.flags & FFX_MV_JITTERED != 0,
-                    vectors_at_output: ctx.flags & FFX_DISPLAY_RESOLUTION_MV != 0,
-                },
-            );
-        });
-        if !ran {
-            xess.skipped();
-            crate::dlssfg::missed_upscale(None);
-            static SAID: AtomicBool = AtomicBool::new(false);
-            if !SAID.swap(true, Relaxed) {
-                tracing::warn!(
-                    list = format_args!("{:#x}", title_list as usize),
-                    "XeSS: a dispatch recorded nothing; the list the title named has no host list (said once)"
-                );
-            }
-        }
-        return code;
-    }
     let Some(ngx) = NGX.get() else { return FFX_ERROR };
     let mut evaluated_reset = None;
     let mut ran = false;
@@ -3671,7 +3498,7 @@ unsafe impl Sync for Feature {}
 /// The report's line (diagnostics builds): what was counted since the last.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn report(frames: f64) {
-    if NGX.get().is_none() && !crate::fsr::ready() && !crate::xess::ready() {
+    if !ready() {
         return;
     }
     let per = |v: &AtomicU64| v.swap(0, Relaxed) as f64 / frames;
@@ -3680,11 +3507,9 @@ pub(crate) fn report(frames: f64) {
     let s = unpack_sizes(SIZES.load(Relaxed));
     let pre = PRE_EXPOSURE.lock().unwrap_or_else(|e| e.into_inner()).take();
     let pre = pre.map_or("none".to_owned(), |(p, bad)| format!("{}..{}, {bad} not finite", p[0], p[1]));
-    let fsr = crate::fsr::report(frames);
-    let xess = crate::xess::report(frames);
     tracing::debug!(
         "  upscaler (LARP_UPSCALER) per frame: DLSS {:.2} evaluated, {:.2} failed, {:.2} resets, {:.2} dispatches \
-         with nothing recorded (no host list or resource), {:.2} without an exposure texture; {fsr}; {xess}; queries {:.2} \
+         with nothing recorded (no host list or resource), {:.2} without an exposure texture; queries {:.2} \
          phase counts, {:.2} jitters, {:.2} memory, {:.2} other; jitter passed {jitter}; pre-exposure passed {pre}; \
          last render {}x{}, output {}x{}; since the start {} DLSS features made, {} released, {} mode picks answered \
          with FidelityFX",
@@ -3707,57 +3532,57 @@ pub(crate) fn report(frames: f64) {
     );
 }
 
-fn dlss_negates(fsr: bool, xess: bool, ngx: Option<bool>) -> bool {
-    !fsr && !xess && ngx == Some(true)
-}
-
-pub(crate) fn signed_jitter(jitter: [f32; 2], negate: bool) -> [f32; 2] {
+fn signed_jitter(jitter: [f32; 2], negate: bool) -> [f32; 2] {
     if negate { [-jitter[0], -jitter[1]] } else { jitter }
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
-    fn motion_vectors_are_cleaned_over_the_area_the_context_says() {
-        let (render, upscale) = ([1280, 720], [1920, 1080]);
-        assert_eq!(super::vector_area(super::FFX_HDR, render, upscale), render);
-        let at_output = super::FFX_HDR | super::FFX_DISPLAY_RESOLUTION_MV;
-        assert_eq!(super::vector_area(at_output, render, upscale), upscale);
+    fn the_jitter_is_negated_only_when_asked() {
+        assert_eq!(super::signed_jitter([0.25, -0.5], false), [0.25, -0.5]);
+        assert_eq!(super::signed_jitter([0.25, -0.5], true), [-0.25, 0.5]);
     }
 
     #[test]
-    fn jitter_overrides_apply_only_to_the_selected_backend() {
-        let j = [0.25, -0.5];
-        for ngx in [None, Some(false), Some(true)] {
-            for local in [false, true] {
-                for (fsr, xess) in [(true, false), (false, true), (false, false)] {
-                    let parsed = super::signed_jitter(j, super::dlss_negates(fsr, xess, ngx));
-                    let actual = super::signed_jitter(parsed, xess && local);
-                    let flip = if xess { local } else { !fsr && ngx == Some(true) };
-                    assert_eq!(actual, if flip { [-0.25, 0.5] } else { j });
-                }
-            }
+    fn upscalers_that_are_gone_are_the_default() {
+        use super::{ASKED_UPSCALER, DEFAULT, Relaxed, ask_upscaler};
+        // Private to a process: the choice is one for all tests.
+        const CHILD: &str = "LARP_TEST_UPSCALERS_GONE";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+                .env(CHILD, "1")
+                .output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && stdout.contains("1 passed;"), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        for (asked, kept) in [(Some(OWN), OWN), (Some(DLSS), DLSS), (Some(2), DEFAULT), (Some(3), DEFAULT), (None, DEFAULT)] {
+            ask_upscaler(asked);
+            assert_eq!(ASKED_UPSCALER.load(Relaxed), kept, "{asked:?}");
+        }
+    }
+
+    #[test]
+    fn texture_states_take_reads_together_and_writes_alone() {
+        use super::texture_legacy_state;
+        for (state, legacy) in [
+            (1, 0), (2, 0x8), (4, 0x40), (8, 0x80), (16, 0x800), (32, 0x400), (256, 0x4), (512, 0x10),
+            (4 | 8, 0xC0), (4 | 16, 0x840), (4 | 8 | 16, 0x8C0),
+        ] {
+            assert_eq!(texture_legacy_state(state), Some(legacy), "{state:#x}");
+        }
+        for state in [0, 2 | 4, 1 | 4, 64, 128, 1024] {
+            assert_eq!(texture_legacy_state(state), None, "{state:#x}");
         }
     }
 
     use super::{
-        Console, DLSS, Duration, FSR, Instant, Mutex, OWN, QUALITY, SrBackoff, XESS,
+        Console, DLSS, Duration, Instant, Mutex, OWN, QUALITY, SrBackoff,
         feature_request, scaled_size, native_allowed, perf_quality,
         resolved_scale, sanitize_pre_exposure,
     };
-
-    #[test]
-    fn unavailable_reports_only_the_selected_runtime_error() {
-        use super::{DEFAULT, OnceLock, unavailable};
-        let errors = ["ngx", "ffx", "intel"].map(|s| OnceLock::from(s.to_owned()));
-        for (backend, detail) in [(DLSS, "DLSS: ngx"), (FSR, "FSR: ffx"), (XESS, "XeSS: intel")] {
-            assert_eq!(unavailable(backend, "none", &errors), format!("Not there: none. {detail}."));
-        }
-        for backend in [DEFAULT, OWN, 4] {
-            assert_eq!(unavailable(backend, "none", &errors), "Not there: none.");
-        }
-        assert_eq!(unavailable(DLSS, "no hooks", &[OnceLock::new()]), "Not there: no hooks.");
-    }
 
     #[test]
     fn frame_history_forwards_the_evaluated_reset_across_gaps_and_switches() {
@@ -3826,7 +3651,7 @@ mod tests {
     #[test]
     fn reactive_mask_alias_keeps_the_copy_destination_in_common() {
         let (input, restore) = super::reactive_input(
-            Some(crate::ffx::STATE_UNORDERED_ACCESS),
+            Some(super::STATE_UNORDERED_ACCESS),
             true,
             |_, _| panic!("producer state does not apply to the alias"),
             || Some(7),
@@ -3908,38 +3733,34 @@ mod tests {
             return;
         }
         assert_eq!(ASKED_SCALE.load(Relaxed), DEFAULT);
-        for backend in [DLSS, FSR, XESS] {
-            for console in [Console::SeriesX, Console::SeriesS, Console::SeriesX] {
-                crate::console::set(console);
-                let series_s = console == Console::SeriesS;
-                // Supply an available backend without loading a vendor runtime.
-                let take = || {
-                    let selection = request_for(console, backend, ASKED_SCALE.load(Relaxed), Some((1920, 1080)));
-                    assert_eq!(upscaler_of(selection), backend);
-                    TAKEN.store(selection, Relaxed);
-                    f32::from_bits(selection as u32)
-                };
-                assert_eq!(take(), QUALITY);
-                let (w, h, expected) = if series_s {
-                    (1920, 1080, (1280, 720))
-                } else {
-                    (3840, 2160, (2560, 1440))
-                };
-                assert_eq!(render_size(w, h), expected);
-                for explicit in [0.77, 2.0 / 3.0, 0.58, 1.0 / 3.0, 0.5] {
-                    ask_scale(Some(explicit));
-                    assert_eq!(take(), explicit as f32);
-                }
-                assert_eq!(render_size(1920, 1080), (960, 544));
-                assert_eq!(render_size(3440, 1440), (1728, 720));
-                if backend == DLSS {
-                    ask_scale(Some(1.0));
-                    assert_eq!(take(), 1.0);
-                }
-                ask_scale(None);
-                assert_eq!(take(), QUALITY);
-                assert_eq!(render_size(w, h), expected);
+        for console in [Console::SeriesX, Console::SeriesS, Console::SeriesX] {
+            crate::console::set(console);
+            let series_s = console == Console::SeriesS;
+            // Supply DLSS as ready without loading its runtime.
+            let take = || {
+                let selection = request_for(console, DLSS, ASKED_SCALE.load(Relaxed), Some((1920, 1080)));
+                assert_eq!(upscaler_of(selection), DLSS);
+                TAKEN.store(selection, Relaxed);
+                f32::from_bits(selection as u32)
+            };
+            assert_eq!(take(), QUALITY);
+            let (w, h, expected) = if series_s {
+                (1920, 1080, (1280, 720))
+            } else {
+                (3840, 2160, (2560, 1440))
+            };
+            assert_eq!(render_size(w, h), expected);
+            for explicit in [0.77, 2.0 / 3.0, 0.58, 1.0 / 3.0, 0.5] {
+                ask_scale(Some(explicit));
+                assert_eq!(take(), explicit as f32);
             }
+            assert_eq!(render_size(1920, 1080), (960, 544));
+            assert_eq!(render_size(3440, 1440), (1728, 720));
+            ask_scale(Some(1.0));
+            assert_eq!(take(), 1.0);
+            ask_scale(None);
+            assert_eq!(take(), QUALITY);
+            assert_eq!(render_size(w, h), expected);
         }
     }
 
@@ -3947,10 +3768,8 @@ mod tests {
     fn both_profiles_default_to_quality_not_performance() {
         for console in [Console::SeriesS, Console::SeriesX] {
             assert_eq!(super::default_scale(console), QUALITY);
-            for backend in [DLSS, FSR, XESS] {
-                let selection = super::request_for(console, backend, super::DEFAULT, Some((1920, 1080)));
-                assert_eq!(f32::from_bits(selection as u32), QUALITY, "{console:?} {backend}");
-            }
+            let selection = super::request_for(console, DLSS, super::DEFAULT, Some((1920, 1080)));
+            assert_eq!(f32::from_bits(selection as u32), QUALITY, "{console:?}");
         }
     }
 
@@ -3979,9 +3798,6 @@ mod tests {
                 assert_eq!(request.quality, mode);
                 assert_eq!(request.render, [1920, 1080]);
             }
-        }
-        for backend in [FSR, XESS] {
-            assert_eq!(scaled_size(1920, 1080, 0.5, backend), (960, 544));
         }
     }
 
@@ -4020,9 +3836,7 @@ mod tests {
             assert_eq!(resolved_scale(1.0, s, DLSS, output), QUALITY);
         }
         let ok = Some((1280, 720));
-        for backend in [OWN, FSR, XESS] {
-            assert_eq!(resolved_scale(1.0, s, backend, ok), QUALITY);
-        }
+        assert_eq!(resolved_scale(1.0, s, OWN, ok), QUALITY);
         for scale in [0.98, 0.99] {
             assert_eq!(resolved_scale(scale, s, DLSS, ok), QUALITY);
         }
@@ -4030,7 +3844,6 @@ mod tests {
             assert_eq!(resolved_scale(scale, s, DLSS, None), scale);
         }
         assert_eq!(resolved_scale(1.0, Console::SeriesX, DLSS, None), 1.0);
-        assert_eq!(resolved_scale(1.0, Console::SeriesX, FSR, None), 1.0);
     }
 
     #[test]
@@ -4055,10 +3868,8 @@ mod tests {
         for invalid in [0.0, -1.0, f32::NAN, f32::INFINITY] {
             assert_eq!(super::dlss_mip_scale(selected(DLSS), Some(invalid)), None);
         }
-        for backend in [OWN, FSR, XESS] {
-            assert_eq!(super::dlss_mip_scale(selected(backend), None), None);
-            assert_eq!(super::dlss_mip_scale(selected(backend), Some(measured)), None);
-        }
+        assert_eq!(super::dlss_mip_scale(selected(OWN), None), None);
+        assert_eq!(super::dlss_mip_scale(selected(OWN), Some(measured)), None);
     }
 
     #[test]
@@ -4595,7 +4406,7 @@ mod tests {
 
     #[test]
     fn native_render_sizes_cap_the_long_side_at_4096() {
-        use super::{DLSS, FSR, lit_scale, scaled_size};
+        use super::{DLSS, OWN, lit_scale, scaled_size};
         let rendered = |w: i32, h: i32, scale: f32, backend: u32| scaled_size(w, h, lit_scale(w, h, scale), backend);
         for (width, height, expected) in [
             (5120, 1440, (4096, 1152)),
@@ -4604,11 +4415,11 @@ mod tests {
             (5120, 5120, (4096, 4096)),
             (4096, 1440, (4096, 1440)),
         ] {
-            let got = rendered(width, height, 1.0, FSR);
+            let got = rendered(width, height, 1.0, OWN);
             assert_eq!(got, expected, "{width}x{height}");
             assert!(rendered(width, height, 1.0, DLSS).0 <= 4096 && rendered(width, height, 1.0, DLSS).1 <= 4096);
         }
-        assert_eq!(rendered(7680, 2160, 2.0 / 3.0, FSR), (4096, 1152));
+        assert_eq!(rendered(7680, 2160, 2.0 / 3.0, OWN), (4096, 1152));
         // Below the cap nothing changes.
         assert_eq!(lit_scale(3840, 2160, 1.0), 1.0);
         assert_eq!(lit_scale(3840, 2160, 0.667), 0.667);

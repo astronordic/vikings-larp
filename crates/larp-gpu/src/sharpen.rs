@@ -1,8 +1,7 @@
 // Adapted from VODKA v0.8.0 / larp-more-better v0.7.0, GPL-3.0-or-later.
 //! Sharpening of the upscaled picture, selectable live via [`ask_mode`].
 //! DLSS uses AMD FidelityFX RCAS (default), AMD FidelityFX CAS or NVIDIA NIS.
-//! FSR uses its built-in RCAS. The title's
-//! own upscaler is unchanged.
+//! The title's own upscaler is unchanged.
 //!
 //! # HDR-safe math (`SHARPEN_HDR`)
 //!
@@ -1057,19 +1056,17 @@ pub fn status() -> String {
     if strength() <= 0.0 {
         return format!("Off (filter: {}).", mode.label());
     }
-    let backend = match crate::dlss::upscaler() {
-        crate::dlss::DLSS => "DLSS",
-        crate::dlss::FSR => return "FSR's own sharpening (RCAS).".to_owned(),
-        _ => return "The title's own upscaler is not sharpened.".to_owned(),
-    };
+    if !crate::dlss::on() {
+        return "The title's own upscaler is not sharpened.".to_owned();
+    }
     if let Some(why) = GIVEN_UP[mode as usize].get() {
         return format!("{} failed: {why}.", mode.label());
     }
     if LAST_REQUEST.load(Relaxed) != 0 {
         let space = if HDR.load(Relaxed) { "linear HDR" } else { "SDR" };
-        format!("{} on {backend}'s picture ({space}).", mode.label())
+        format!("{} on DLSS's picture ({space}).", mode.label())
     } else {
-        format!("{} on {backend}'s picture.", mode.label())
+        format!("{} on DLSS's picture.", mode.label())
     }
 }
 

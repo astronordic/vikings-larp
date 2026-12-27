@@ -1670,7 +1670,6 @@ mod system_read_tests {
     /// in place while committed; a page decommitted under the copy faults
     /// into the kernel's read, which fails without a crash; committed
     /// again, the next read is in place again.
-    #[cfg(all(windows, target_arch = "x86_64"))]
     #[test]
     fn decommitted_pages_fault_into_the_kernels_read_and_the_next_copy_is_in_place_again() {
         use windows_sys::Win32::System::Memory::{

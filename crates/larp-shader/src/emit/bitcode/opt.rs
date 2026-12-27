@@ -72,7 +72,6 @@ use crate::emit::shader::{
     SLOT_TABLES, USER_DATA_SPACE,
 };
 
-mod amd_branches;
 pub(crate) mod bitcode_passes;
 pub(crate) mod bounded_loops;
 pub(crate) mod cbv_remat;
@@ -88,7 +87,6 @@ pub(crate) mod pressure;
 mod promoted_rows;
 pub(crate) mod trial;
 mod widen;
-use amd_branches::AmdBranches;
 
 /// Dead-code elimination.
 pub const DEAD: u32 = 1;
@@ -2154,40 +2152,20 @@ impl Module {
     /// Runs the clean-up passes named in `passes` ([`ALL`]: every one).
     pub(crate) fn optimise(&mut self, passes: u32) {
         let profile = crate::emit::by_hash::current_opt_profile();
-        let branches = AmdBranches::for_shader(
-            crate::emit::host_is_amd(),
-            crate::emit::by_hash::current_hash(),
-        );
-        self.optimise_with_profile_and_branches(passes, profile, branches);
+        self.optimise_with_profile(passes, profile);
     }
 
-    #[cfg(test)]
     pub(crate) fn optimise_with_profile(
         &mut self,
         passes: u32,
         profile: crate::emit::by_hash::OptProfile,
-    ) {
-        self.optimise_with_profile_and_branches(passes, profile, AmdBranches::Off);
-    }
-
-    #[cfg(test)]
-    fn optimise_with_branches(&mut self, passes: u32, branches: AmdBranches) {
-        let profile = crate::emit::by_hash::current_opt_profile();
-        self.optimise_with_profile_and_branches(passes, profile, branches);
-    }
-
-    fn optimise_with_profile_and_branches(
-        &mut self,
-        passes: u32,
-        profile: crate::emit::by_hash::OptProfile,
-        branches: AmdBranches,
     ) {
         let pc = PassConfig::resolve();
         // Each pass runs by name under `LARP_VERIFY` / `LARP_PRINT_AFTER` /
         // `LARP_OPT_BISECT` / `LARP_PASS_STATS` (`pass.rs`, LMB v0.6.3,
         // GPL-3.0-or-later); with none set, exactly the passes as before.
         let mut p = Pipeline::start(&pc.instrument, self);
-        self.optimise_configured(&mut p, &pc, passes, profile, branches);
+        self.optimise_configured(&mut p, &pc, passes, profile);
         p.finish();
     }
 
@@ -2198,7 +2176,6 @@ impl Module {
         pc: &PassConfig,
         passes: u32,
         profile: crate::emit::by_hash::OptProfile,
-        branches: AmdBranches,
     ) {
         // `LARP_E3_FMAD_CONTRACT=0` withholds every explicit FMad contraction
         // for this run; the module's own setting is kept for later runs.
@@ -2209,7 +2186,7 @@ impl Module {
         } else {
             None
         });
-        self.optimise_passes(p, pc, passes, profile, branches);
+        self.optimise_passes(p, pc, passes, profile);
         self.allow_fmad_contract = allow_fmad;
     }
 
@@ -2219,7 +2196,6 @@ impl Module {
         pc: &PassConfig,
         passes: u32,
         profile: crate::emit::by_hash::OptProfile,
-        branches: AmdBranches,
     ) {
         if passes & FOLD != 0 && mesh_fold_v2::mesh_guard_merge_enabled() && !self.blocks.is_empty()
         {
@@ -2235,7 +2211,6 @@ impl Module {
         let cfg = self
             .opt_config_for(passes, profile)
             .tuned(tune.licm_mode, desc);
-        let mut ped_search = branches == AmdBranches::Skinning && passes & FACTS != 0;
         // LMB v0.6.3 (GPL-3.0-or-later): guarded-demand select
         // simplification and the unified group/wave/divergent analysis.
         let guarded_facts = pc.guarded_facts;
@@ -2252,10 +2227,6 @@ impl Module {
                         m.fuse_cbuffer_rows(cfg.cse == CseScope::AllCrossBlock)
                     });
                 }
-                if ped_search && p.run(self, "fold_ped_search", Self::fold_ped_search) {
-                    ped_search = false;
-                    changed = true;
-                }
                 if passes & FOLD != 0 {
                     changed |= p.run(self, "simplify_select_trees", Self::simplify_select_trees);
                     changed |= p.run(self, "narrow_guarded_selects", Self::narrow_guarded_selects);
@@ -2264,13 +2235,6 @@ impl Module {
                             p.run(self, "simplify_guarded_uses", Self::simplify_guarded_uses);
                     }
                     changed |= p.run(self, "prune", Self::prune);
-                    if branches == AmdBranches::Plain {
-                        changed |= p.run(
-                            self,
-                            "branch_on_plain_conditions",
-                            Self::branch_on_plain_conditions,
-                        );
-                    }
                     if super::pass::fixed_lds_stores_enabled() {
                         changed |=
                             p.run(self, "gather_guarded_stores", Self::gather_guarded_stores);
@@ -2616,7 +2580,7 @@ impl Module {
                 p.run(self, "narrow_raw_loads", Self::narrow_raw_loads);
             }
         }
-        self.finish_control_flow(p, passes, branches, narrow);
+        self.finish_control_flow(p, passes, narrow);
         if passes & DEAD != 0 {
             if passes & REUSE != 0
                 && cfg.sink_remat != SinkRematMode::None
@@ -2796,22 +2760,12 @@ impl Module {
         true
     }
 
-    // VODKA #3969. Merges and diamond fusion can expose another negation.
-    // Run before DCE so the now unused xor disappears with its operands.
     fn finish_control_flow(
         &mut self,
         p: &mut Pipeline<'_>,
         passes: u32,
-        branches: AmdBranches,
         narrow: bool,
     ) {
-        if branches == AmdBranches::Plain && passes & FOLD != 0 {
-            p.run(
-                self,
-                "branch_on_plain_conditions",
-                Self::branch_on_plain_conditions,
-            );
-        }
         if passes & DEAD != 0 {
             p.run(self, "drop_dead", Self::drop_dead);
             if narrow {
@@ -7426,8 +7380,8 @@ impl Module {
     /// take it (`1` = uniform, `2` = non-uniform, `0` = none).
     ///
     /// Keeps a `getDimensions` non-uniform handle's index separate from a uniform load handle's
-    /// index in [`Self::merge`] so AMD's `amdxc64` does not crash (`+0x861b9f`, read `0x8`,
-    /// LarpCity `#1723`).
+    /// index in [`Self::merge`]: some host compilers crash where the two are one
+    /// (LarpCity `#1723`).
     fn heap_index_kinds(&self) -> Vec<u8> {
         const UNIFORM_INDEX: u8 = 1;
         const NON_UNIFORM_INDEX: u8 = 2;
@@ -9849,9 +9803,9 @@ impl Module {
     }
 
     fn local_heap_values(&mut self) {
-        // Preserve AMD's uniform vs non-uniform heap index separation (same rule as `merge()`),
+        // Preserve the uniform vs non-uniform heap index separation (same rule as `merge()`),
         // so `local_heap_values` never reunifies a uniform load clamp with a non-uniform
-        // `getDimensions` index (`amdxc64` crash, LarpCity #1723).
+        // `getDimensions` index (LarpCity #1723).
         let mut index_kinds = self.heap_index_kinds();
         let kinds_apart = |kinds: &[u8], i: u32, cand: V| {
             let V::Inst(f) = cand else { return false };
@@ -12680,7 +12634,8 @@ impl Module {
         let facts = self.wave_uniformity();
         let active_facts = (strict && self.pixel_stage).then(|| self.wave_uniformity_impl(true, false));
         // Keep `nonUniformIndex = true` on handles that feed `dx.op.getDimensions`
-        // (directly or via `annotateHandle`) on AMD to prevent driver compiler crashes.
+        // (directly or via `annotateHandle`) where no NVIDIA card is known: some host
+        // compilers crash on a shared uniform one.
         let mut keep_nu = vec![false; self.insts.len()];
         if !(strict && nvidia) {
             for blk in &self.blocks {
@@ -18267,157 +18222,6 @@ mod pr3145_tests {
             .collect()
     }
 
-    // Adapted from hodenbaer's ped_searches fixture in skuza-oss/vodka#1489
-    // (44b30536e3cb58bc90af7e2ae3f7816ff3a7c020). AMD skinning issue:
-    // LeagueRaINi (larp-amd#1026) and VGLALALA (vodka#1162).
-    const PED_VELOCITY: u64 = 0xdd24_ff46_af3a_e6ee;
-
-    // The loop and the later write request identical non-uniform handles.
-    // The second store operand tags the loop (1), work (2) or wrong arm (3).
-    fn ped_searches(inverted: bool, repeat: bool, bypass: bool) -> (Module, [V; 4]) {
-        let Kit {
-            mut m,
-            b: entry,
-            reads,
-            writes,
-            ..
-        } = kit();
-        let [skip, start, header, latch, join, body, wrong, work, exit] =
-            [(); 9].map(|_| m.new_block());
-        let i32t = m.int(32);
-        let i1t = m.int(1);
-        let ty = m.func_ty(i32t, vec![i32t, i32t, i1t, i1t]);
-        m.ptr(ty);
-        let heap = m.function("dx.op.createHandleFromHeap", ty, Some(Attr::ReadNone), false);
-        let (zero, one, two, three) = (m.i32(0), m.i32(1), m.i32(2), m.i32(3));
-        let missing = m.i32(u32::MAX);
-        let count = m.call(entry, reads, vec![zero, zero]);
-        let heap_args = [m.i32(218), count, m.bool(false), m.bool(true)];
-        let predicate = if inverted { pred::NE } else { pred::EQ };
-        let branch = |c, empty, nonempty| {
-            if inverted {
-                Term::CondBr(c, nonempty, empty)
-            } else {
-                Term::CondBr(c, empty, nonempty)
-            }
-        };
-        let test = m.cmp(entry, predicate, count, zero);
-        m.terminate(entry, branch(test, skip, start));
-        if bypass {
-            let x = m.call(skip, reads, vec![one, one]);
-            let direct = m.cmp(skip, pred::EQ, x, zero);
-            m.terminate(skip, Term::CondBr(direct, body, join));
-        } else {
-            m.terminate(skip, Term::Br(join));
-        }
-        m.terminate(start, Term::Br(header));
-        let index = m.phi(header, i32t);
-        let first = m.call(header, heap, heap_args.to_vec());
-        m.call(header, writes, vec![first, one]);
-        let result = m.call(header, reads, vec![index, count]);
-        let more = m.cmp(header, pred::IULT, index, count);
-        m.terminate(header, Term::CondBr(more, latch, join));
-        let next = m.bin(latch, Bin::Add, index, one);
-        m.set_phi(index, vec![(zero, start), (next, latch)]);
-        m.terminate(latch, Term::Br(header));
-
-        let record = m.phi(join, i32t);
-        m.set_phi(record, vec![(missing, skip), (result, header)]);
-        let sentinel = m.cmp(join, predicate, missing, record);
-        m.terminate(join, branch(sentinel, exit, body));
-        let again = if repeat {
-            test
-        } else {
-            m.cmp(body, predicate, count, three)
-        };
-        m.terminate(body, branch(again, wrong, work));
-        m.call(wrong, writes, vec![count, three]);
-        m.terminate(wrong, Term::Br(exit));
-        let second = m.call(work, heap, heap_args.to_vec());
-        m.call(work, writes, vec![second, two]);
-        m.terminate(work, Term::Br(exit));
-        m.terminate(exit, Term::Ret);
-        (m, heap_args)
-    }
-
-    // Inspect reachable uses after optimisation, independent of block numbering
-    // or join placement. Keep duplicate tags visible.
-    fn ped_writes(m: &Module) -> Vec<(u64, V)> {
-        let mut writes: Vec<_> = m
-            .dominator_tree()
-            .order
-            .into_iter()
-            .flat_map(|b| stores(m, b))
-            .map(|args| {
-                let Some((32, tag)) = m.int_k(args[1]) else {
-                    panic!("expected an i32 store tag, got {args:?}");
-                };
-                (tag, args[0])
-            })
-            .collect();
-        writes.sort_unstable_by_key(|&(tag, _)| tag);
-        writes
-    }
-
-    fn check_ped_searches(passes: u32, inverted: bool) {
-        let (mut m, heap_args) = ped_searches(inverted, true, false);
-        m.optimise_with_branches(passes, AmdBranches::for_shader(true, PED_VELOCITY));
-        let writes = ped_writes(&m);
-        let [(1, first), (2, second)] = writes[..] else {
-            panic!("expected only the loop and work stores [1, 2], got {writes:?}");
-        };
-        for handle in [first, second] {
-            assert_eq!(
-                m.call_args(handle, "dx.op.createHandleFromHeap"),
-                Some(heap_args.as_slice()),
-                "each store must use a non-uniform heap handle indexed by count"
-            );
-        }
-        assert_ne!(first, second, "the loop supplied the later store's handle");
-        m.write();
-    }
-
-    #[test]
-    fn ped_searches_fold_facts_eq() {
-        check_ped_searches(FOLD | FACTS, false);
-    }
-
-    #[test]
-    fn ped_searches_fold_facts_ne() {
-        check_ped_searches(FOLD | FACTS, true);
-    }
-
-    #[test]
-    fn ped_searches_all_eq() {
-        check_ped_searches(ALL, false);
-    }
-
-    #[test]
-    fn ped_searches_all_ne() {
-        check_ped_searches(ALL, true);
-    }
-
-    #[test]
-    fn ped_searches_keep_both_successors_without_the_gate_or_proof() {
-        for (passes, amd, hash, repeat, bypass) in [
-            (ALL, false, PED_VELOCITY, true, false),
-            (ALL, true, PED_VELOCITY ^ 1, true, false),
-            (ALL, true, 0, true, false),
-            (ALL & !FACTS, true, PED_VELOCITY, true, false),
-            (ALL, true, PED_VELOCITY, false, false),
-            (ALL, true, PED_VELOCITY, true, true),
-        ] {
-            let (mut m, _) = ped_searches(false, repeat, bypass);
-            m.optimise_with_branches(passes, AmdBranches::for_shader(amd, hash));
-            let writes = ped_writes(&m);
-            assert!(
-                matches!(writes[..], [(1, _), (2, _), (3, _)]),
-                "passes={passes:#x} amd={amd} hash={hash:#x} repeat={repeat} bypass={bypass}: {writes:?}"
-            );
-            m.write();
-        }
-    }
-
     #[test]
     fn constants_and_identities_fold() {
         let Kit {
@@ -22163,7 +21967,7 @@ mod pass_config_tests {
     fn optimise_counting(m: &mut Module, pc: &PassConfig, names: &[&str]) -> Vec<u32> {
         let mut p = Pipeline::start(&pc.instrument, m);
         let profile = crate::emit::by_hash::current_opt_profile();
-        m.optimise_configured(&mut p, pc, ALL, profile, AmdBranches::Off);
+        m.optimise_configured(&mut p, pc, ALL, profile);
         names.iter().map(|n| p.runs(n)).collect()
     }
 

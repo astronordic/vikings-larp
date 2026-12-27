@@ -155,13 +155,13 @@ pub(crate) fn with_fg(generated: u32, near_base: bool, f: impl FnOnce()) {
 }
 
 /// Burst room at the configured rate, even when a menu temporarily stops
-/// generation. XeSS reports its SDK-clamped count.
+/// generation.
 fn configured_fg_headroom() -> u64 {
     #[cfg(test)]
     if let Some((generated, _)) = TEST_FG.get() {
         return fg_headroom(generated);
     }
-    fg_headroom(crate::dlssfg::generated_each().max(xefg_generated_each()))
+    fg_headroom(crate::dlssfg::generated_each())
 }
 
 fn near_base_target() -> bool {
@@ -1159,7 +1159,6 @@ const SUMMARY_FRAMES: u64 = 900;
 // Adapted from readmet3xt-lab/Beer-by-Foxhound 8605958 (GPL-3.0-or-later).
 // Sample only for the periodic summary. Missing counters must not look like
 // zero headroom when a query is unsupported.
-#[cfg(windows)]
 fn host_memory_mb() -> [Option<u64>; 4] {
     use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -1216,10 +1215,7 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64, f: Figures, in
     let reclaim = crate::residency::reclaim_counts();
     // The idle heap rollback ([`idle_rollback`]): begun, heap bytes given back.
     let [rollbacks, rolled_back] = rollback_counts();
-    #[cfg(windows)]
     let [ram_mb, committed_mb, pc_ram_free_mb, pc_commit_free_mb] = host_memory_mb();
-    #[cfg(not(windows))]
-    let [ram_mb, committed_mb, pc_ram_free_mb, pc_commit_free_mb] = [None::<u64>; 4];
     tracing::info!(
         pools = %pools,
         ram_mb,
@@ -1506,7 +1502,7 @@ impl Look {
         // The small-card floor follows the configured features through loads.
         // Explicit overrides bypass the live stack, including on larger cards.
         let reserve = copy_admit_reserve();
-        let upscaler = f.budget < SHARE_UNDER && copy_upscaler();
+        let upscaler = f.budget < SHARE_UNDER && upscaler_on();
         let features = if reserve.is_none() { live_feature_reserve() } else { 0 };
         placement_room_since(f, self.placed, upscaler, features, reserve)
             .saturating_sub(slabs.saturating_sub(self.slabs))
@@ -1610,28 +1606,6 @@ fn copy_admit_reserve() -> Option<u64> {
     *RESERVE
 }
 
-/// Copies keep room for an upscaler or frame generation that is on, and,
-/// unless the legacy cap is asked for, for XeFG presenting.
-/// (VODKA v0.7.7, GPL-3.0-or-later.)
-fn copy_upscaler() -> bool {
-    upscaler_on() || (copy_admit_reserve() != Some(0) && crate::xefg::presents())
-}
-
-// The XeSS swap chain owns the SDK-clamped multiplier even on frames
-// where it presents no generated image. Keep that rate through a pause.
-fn xefg_generated_each() -> u32 {
-    if !crate::xefg::presents() {
-        return 0;
-    }
-    static STARTUP: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    let startup = *STARTUP.get_or_init(|| {
-        std::env::var("LARP_XESS_FG").ok()
-            .and_then(|v| v.trim().trim_end_matches(['x', 'X']).trim().parse::<u32>().ok())
-            .unwrap_or_else(crate::dlssfg::asked_xess_multiplier)
-    });
-    startup.min(crate::xefg::most()).saturating_sub(1)
-}
-
 // Use only published state under LOOK. switching(false) means the last
 // successful denoiser was RR. An NR epoch excludes pending initialization.
 // The running generator retains its count across presentation pauses.
@@ -1639,11 +1613,11 @@ fn live_feature_reserve() -> u64 {
     use crate::framewarp::WarpState;
     let rr = crate::rr::switching(false) && crate::rr::ready();
     let nr = crate::dlss::nr::epoch() != 0;
-    let fg = if crate::dlssfg::running().is_some() { crate::dlssfg::generated_each() } else { 0 };
+    let fg = if crate::dlssfg::running() { crate::dlssfg::generated_each() } else { 0 };
     let warp = crate::framewarp::overlay_stats().is_some_and(|s| {
         s.state == WarpState::Active || (s.state == WarpState::Ready && s.gpu_us != 0)
     });
-    feature_reserve_bytes(rr, nr, fg.max(xefg_generated_each()), warp)
+    feature_reserve_bytes(rr, nr, fg, warp)
 }
 
 const NR_ROOM: u64 = 768 << 20;
@@ -1651,7 +1625,7 @@ const FG_BASE_ROOM: u64 = 512 << 20;
 const FG_EXTRA_FRAME_ROOM: u64 = 128 << 20;
 const FRAME_WARP_ROOM: u64 = 256 << 20;
 
-/// Combined VRAM reserve for initialized NGX/Streamline/XeFG/Frame Warp
+/// Combined VRAM reserve for initialized NGX/Streamline/Frame Warp
 /// features whose internal runtime allocations are outside `hostmem` pools.
 /// Stacked features add up (e.g. RR + NR + 4x MFG + Frame Warp = 2,304 MiB)
 /// while idle/off runs reserve 0 bytes.
@@ -1707,11 +1681,11 @@ fn placement_cap(budget: u64, upscaler: bool) -> u64 {
 /// Reserve placement headroom for reconstruction, frame generation and warp.
 fn upscaler_on() -> bool {
     crate::rr::ready() || crate::dlssfg::generated_each() > 0 || crate::dlssfg::dlss_wanted()
-        || (small_card_headroom() && extra_upscaler(crate::dlss::nr::epoch(), crate::framewarp::active(), crate::xefg::on()))
+        || (small_card_headroom() && extra_upscaler(crate::dlss::nr::epoch(), crate::framewarp::active()))
 }
 
-fn extra_upscaler(nr_epoch: u64, warp: bool, xefg: bool) -> bool {
-    nr_epoch != 0 || warp || xefg
+fn extra_upscaler(nr_epoch: u64, warp: bool) -> bool {
+    nr_epoch != 0 || warp
 }
 
 pub(crate) fn small_card_headroom() -> bool {
@@ -2265,7 +2239,6 @@ mod tests {
         assert_eq!(loading.room(f, 0), after.room(f, 0) - FIRST_LOAD_HEADROOM);
     }
 
-    #[cfg(windows)]
     #[test]
     fn summary_samples_process_and_system_memory() {
         let [ram, committed, ram_free, commit_free] = host_memory_mb();
@@ -2310,10 +2283,10 @@ mod tests {
     }
 
     #[test]
-    fn nr_warp_and_xefg_each_reserve_small_card_headroom() {
+    fn nr_and_warp_each_reserve_small_card_headroom() {
         let budget = 7 << 30;
-        assert!(!extra_upscaler(0, false, false));
-        for active in [extra_upscaler(1, false, false), extra_upscaler(0, true, false), extra_upscaler(0, false, true)] {
+        assert!(!extra_upscaler(0, false));
+        for active in [extra_upscaler(1, false), extra_upscaler(0, true)] {
             assert_eq!(placement_cap(budget, active) + UPSCALER_ROOM, placement_cap(budget, false));
         }
     }
@@ -3409,8 +3382,8 @@ mod tests {
     }
 
     /// A rollback opens the compaction's check under the placement cap only
-    /// on cards at or over [`SHARE_UNDER`] (10 GiB, every vendor): a tight
-    /// card keeps its threshold, which its GPU detile arenas go by.
+    /// on cards at or over [`SHARE_UNDER`] (10 GiB): a tight card
+    /// keeps its threshold, which its GPU detile arenas go by.
     #[test]
     fn a_rollback_lowers_the_compaction_check_only_from_ten_gib() {
         assert_eq!(SHARE_UNDER, 10 << 30);
@@ -3427,8 +3400,7 @@ mod tests {
         }
     }
 
-    /// Tequila 0.4.3 invariant: alias pools are shared only under 10 GiB, on
-    /// every vendor.
+    /// Tequila 0.4.3 invariant: alias pools are shared only under 10 GiB.
     #[test]
     fn alias_pools_are_shared_only_under_ten_gib() {
         assert_eq!(SHARE_UNDER, 10 << 30);

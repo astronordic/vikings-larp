@@ -263,21 +263,10 @@ fn tier(device: &ID3D12Device) -> i32 {
         device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, (&raw mut options).cast(), size_of_val(&options) as u32)
     };
     let mut tier = if asked.is_ok() { options.TiledResourcesTier.0 } else { 0 };
-    // NVIDIA's driver can exhaust GPU address mappings under vkd3d
-    // (PR #204). Leave Radeon and native Windows on their existing path.
-    let whole = std::env::var("LARP_WINE_NO_SPARSE").map_or_else(
-        |_| crate::host::on_wine() && larp_shader::emit::host_nvidia(),
-        |v| v.trim() != "0",
-    );
-    if whole && tier >= D3D12_TILED_RESOURCES_TIER_1.0 {
-        tracing::info!(tier, "LARP_WINE_NO_SPARSE: using whole buffers");
-        TIER.store(0, Ordering::Relaxed);
-        return 0;
-    }
     // `LARP_RT_WHOLE`: the buffers are made whole whatever the device has, for a frame
     // capture: a replay builds the structures again in buffers it maps itself, and one of a
     // capture with reserved buffers stopped the card in a structure build (NVIDIA Nsight
-    // Graphics 2026.4 under Proton; whether the mappings are why is not shown).
+    // Graphics 2026.4; whether the mappings are why is not shown).
     if tier >= D3D12_TILED_RESOURCES_TIER_1.0 && std::env::var_os("LARP_RT_WHOLE").is_some() {
         tracing::info!(
             tier,
@@ -555,7 +544,7 @@ pub(crate) fn send(host: &crate::host::Host) {
         return;
     }
     let now = crate::host::now_us();
-    #[cfg(all(test, windows))]
+    #[cfg(test)]
     let now = if urgent { now } else { idle_test::NOW.take().unwrap_or(now) };
     let cutoff = idle_cutoff(now, oldest, idle_timeout_us);
     if !urgent && cutoff.is_none() {
@@ -780,7 +769,7 @@ pub(crate) fn counts(class: Class) -> Counts {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 pub(crate) mod idle_test {
     use super::*;
     use crate::host::Host;

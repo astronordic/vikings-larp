@@ -155,7 +155,6 @@ fn prewarm_for_ram(bytes: u64) -> bool {
     bytes >= 40 * (1 << 30)
 }
 
-#[cfg(windows)]
 pub(crate) fn host_memory() -> (u64, u64) {
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut memory = MEMORYSTATUSEX {
@@ -164,11 +163,6 @@ pub(crate) fn host_memory() -> (u64, u64) {
     };
     // SAFETY: the writable buffer has the size recorded in dwLength.
     unsafe { GlobalMemoryStatusEx(&mut memory) }.map_or((0, 0), |_| (memory.ullTotalPhys, memory.ullTotalPageFile))
-}
-
-#[cfg(not(windows))]
-pub(crate) fn host_memory() -> (u64, u64) {
-    (0, 0)
 }
 
 pub(crate) fn host_ram() -> u64 {

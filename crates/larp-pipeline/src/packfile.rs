@@ -1976,20 +1976,8 @@ fn rebuild_index_file(
 
 fn replace_file(from: &Path, to: &Path) -> Result<()> {
     std::fs::rename(from, to)
-        .with_context(|| format!("replacing {} with {}", to.display(), from.display()))?;
-    sync_dir(to.parent().unwrap_or(Path::new(".")));
-    Ok(())
+        .with_context(|| format!("replacing {} with {}", to.display(), from.display()))
 }
-
-#[cfg(unix)]
-fn sync_dir(dir: &Path) {
-    if let Ok(handle) = File::open(dir) {
-        let _ = handle.sync_all();
-    }
-}
-
-#[cfg(not(unix))]
-fn sync_dir(_dir: &Path) {}
 
 fn scan_data(
     data: &File,
@@ -2535,7 +2523,6 @@ fn parse_index_record(rec: &[u8]) -> Option<([u8; 32], u64, u32, u32)> {
     Some((key, offset, len, payload_crc))
 }
 
-#[cfg(windows)]
 fn open_rw_handle(path: &Path) -> io::Result<File> {
     #[cfg(test)]
     faults::check_open(path)?;
@@ -2552,19 +2539,6 @@ fn open_rw_handle(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-#[cfg(not(windows))]
-fn open_rw_handle(path: &Path) -> io::Result<File> {
-    #[cfg(test)]
-    faults::check_open(path)?;
-    OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(path)
-}
-
-#[cfg(windows)]
 fn open_read_handle(path: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_SHARE_READ: u32 = 1;
@@ -2576,12 +2550,6 @@ fn open_read_handle(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-#[cfg(not(windows))]
-fn open_read_handle(path: &Path) -> io::Result<File> {
-    File::open(path)
-}
-
-#[cfg(windows)]
 fn read_all_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> io::Result<()> {
     #[cfg(test)]
     faults::check_read(file, offset, buf.len())?;
@@ -2603,57 +2571,12 @@ fn read_all_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> io::Result<(
     Ok(())
 }
 
-#[cfg(not(windows))]
-fn read_all_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> io::Result<()> {
-    #[cfg(test)]
-    faults::check_read(file, offset, buf.len())?;
-    use std::os::unix::fs::FileExt;
-    while !buf.is_empty() {
-        match file.read_at(buf, offset)? {
-            0 => {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "short packfile read",
-                ));
-            }
-            n => {
-                buf = &mut buf[n..];
-                offset += n as u64;
-            }
-        }
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
 fn write_all_at(file: &File, mut bytes: &[u8], mut offset: u64) -> io::Result<()> {
     #[cfg(test)]
     faults::check_write()?;
     use std::os::windows::fs::FileExt;
     while !bytes.is_empty() {
         match file.seek_write(bytes, offset)? {
-            0 => {
-                return Err(io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    "zero packfile write",
-                ));
-            }
-            n => {
-                bytes = &bytes[n..];
-                offset += n as u64;
-            }
-        }
-    }
-    Ok(())
-}
-
-#[cfg(not(windows))]
-fn write_all_at(file: &File, mut bytes: &[u8], mut offset: u64) -> io::Result<()> {
-    #[cfg(test)]
-    faults::check_write()?;
-    use std::os::unix::fs::FileExt;
-    while !bytes.is_empty() {
-        match file.write_at(bytes, offset)? {
             0 => {
                 return Err(io::Error::new(
                     io::ErrorKind::WriteZero,

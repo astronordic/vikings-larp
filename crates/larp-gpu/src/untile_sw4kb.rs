@@ -374,7 +374,6 @@ impl Batch {
 
         let direct = if crate::nvapi::cvv_asked()
             && !host.card_mapped_supported()
-            && host.nr_adapter().is_some_and(|a| a.VendorId == 0x10de)
             && crate::nvapi::cpu_visible_vidmem(&host.device).is_some_and(crate::nvapi::has_expanded_bar)
         {
             crate::nvapi::mapped_buffer(&host.device, &buffer_desc(packed.upload_len, D3D12_RESOURCE_FLAG_NONE))
@@ -514,9 +513,7 @@ mod tests {
     use super::*;
     use larp_formats::texture::Desc;
     use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
-    use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
     use windows::Win32::Graphics::Dxgi::Common::*;
-    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIFactory4};
     use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
     use windows::core::Interface;
 
@@ -542,28 +539,6 @@ mod tests {
         *seed
     }
 
-    fn hardware_device() -> ID3D12Device {
-        // SAFETY: factory and adapter methods fill owned COM references.
-        unsafe {
-            let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).unwrap();
-            let mut i = 0;
-            while let Ok(adapter) = factory.EnumAdapters1(i) {
-                i += 1;
-                let desc = adapter.GetDesc1().unwrap();
-                let name = String::from_utf16_lossy(&desc.Description)
-                    .trim_end_matches('\0')
-                    .to_owned();
-                if desc.VendorId == 0x10de {
-                    println!("D3D12 adapter {name} ({:04x}:{:04x})", desc.VendorId, desc.DeviceId);
-                    let mut device = None;
-                    D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device).unwrap();
-                    return device.unwrap();
-                }
-            }
-        }
-        panic!("requires a D3D12 NVIDIA adapter");
-    }
-
     #[test]
     #[ignore = "requires a native NVIDIA D3D12 adapter"]
     fn sw4kb_bit_exact() {
@@ -578,7 +553,7 @@ mod tests {
     }
 
     fn compare_with_cpu(cvv: bool) {
-        let device = hardware_device();
+        let device = crate::host::test_device().expect("a D3D12 NVIDIA adapter");
         if cvv {
             // On native GPU_UPLOAD drivers the CVV query can be unsupported.
             // Exercise CreateHeap2 and the mapping directly in that case.

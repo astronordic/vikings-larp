@@ -1,5 +1,5 @@
 //! Compiles D3D12 Memory Allocator and the layer's two C functions over it (`d3d12ma/`), for
-//! `src/texheap.rs`. Only a Windows target has D3D12.
+//! `src/texheap.rs`.
 //!
 //! Also gives the warm manifest the digest of the code that a pipeline blob's name follows from.
 //! Ported from Vodka Continued (`ClemEsBot1/vodka-continued` fc639879, GPL-3.0-or-later).
@@ -74,9 +74,6 @@ fn pipeline_code() -> String {
 fn main() {
     println!("cargo:rustc-env=LARP_PIPELINE_CODE={}", pipeline_code());
     println!("cargo:rerun-if-changed=d3d12ma");
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
-        return;
-    }
     let mut build = cc::Build::new();
     build
         .cpp(true)
@@ -96,12 +93,6 @@ fn main() {
         build.flag("/EHsc");
     }
     build.compile("larp_d3d12ma");
-    // Keep MSVC's SEH in plain C, separate from the C++ shim's /EHsc.
-    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
-        && std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64")
-    {
-        cc::Build::new().file("d3d12ma/seh_guard.c").compile("larp_seh_guard");
-    }
     // MinGW needs libuuid.a for D3D12MA's IID_IUnknown (PR #356).
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") {
         println!("cargo:rustc-link-lib=uuid");

@@ -233,7 +233,6 @@ pub fn play_chime(tier: AchievementTier, volume: u8, override_paths: &[&Path]) {
     play_wav_memory(wav);
 }
 
-#[cfg(windows)]
 fn play_wav_memory(wav: Vec<u8>) {
     use std::sync::Mutex;
     use windows::Win32::Media::Audio::{
@@ -261,9 +260,6 @@ fn play_wav_memory(wav: Vec<u8>) {
         *guard = wav;
     }
 }
-
-#[cfg(not(windows))]
-fn play_wav_memory(_wav: Vec<u8>) {}
 
 #[cfg(test)]
 mod tests {

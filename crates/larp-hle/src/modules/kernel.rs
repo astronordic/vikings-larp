@@ -331,8 +331,7 @@ pub extern "C" fn _invalid_parameter_noinfo_noreturn() -> ! {
 /// code 3 that the title's own hooks above never see, from inside a host
 /// DLL the title passes through to (its C++ runtime terminating on an
 /// exception nothing catches, a library's own fatal check) or from ours.
-/// Under Proton the title vanished this way during its first load with
-/// nothing in any log. The handler returns, and the abort goes on.
+/// Without this the title vanishes with nothing in any log. The handler returns, and the abort goes on.
 pub fn report_host_aborts() {
     use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
     unsafe extern "C" {

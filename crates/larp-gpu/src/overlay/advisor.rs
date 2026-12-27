@@ -353,17 +353,6 @@ fn architecture(adapter: &str) -> &'static str {
             }
         }
     }
-    if let Some((_, suffix)) = lower.split_once("rx") {
-        let model = suffix.trim_start().as_bytes();
-        if model.iter().take_while(|b| b.is_ascii_digit()).count() == 4 {
-            return match model[0] {
-                b'6' => "rdna2",
-                b'7' => "rdna3",
-                b'9' => "rdna4",
-                _ => "unknown",
-            };
-        }
-    }
     let name = lower.replace(' ', "");
     for (model, arch) in [
         ("titanrtx", "turing"),
@@ -374,8 +363,6 @@ fn architecture(adapter: &str) -> &'static str {
         ("rtx30", "ampere"),
         ("rtx40", "ada"),
         ("rtx50", "blackwell"),
-        ("intel(r)arc", "arc"),
-        ("intelarc", "arc"),
     ] {
         if name.contains(model) {
             return arch;
@@ -407,7 +394,7 @@ impl Config {
             // Switching to SR would be a change only if RR last succeeded.
             rr: preset.is_some() && crate::rr::ready() && crate::rr::switching(false),
             neural: crate::dlss::nr::epoch() != 0,
-            fg: crate::xefg::status().map_or_else(|| crate::dlssfg::generated_each() + 1, |(_, each)| each),
+            fg: crate::dlssfg::generated_each() + 1,
             warp: crate::framewarp::active(),
             preset,
         })
@@ -1187,7 +1174,7 @@ fn gather(fps: Option<f32>) -> AdvisorSample {
         cap: Some(FRAME_CAP.load(Ordering::Relaxed)).filter(|&c| c > 0),
         neural_rendering: crate::dlss::nr::asked(),
         ray_reconstruction: crate::rr::ready() && crate::rr::switching(false),
-        frame_generation: crate::dlssfg::generated_each() > 0 || crate::xefg::status().is_some(),
+        frame_generation: crate::dlssfg::generated_each() > 0,
     }
 }
 
@@ -1254,16 +1241,6 @@ mod tests {
             ("NVIDIA RTX A4000", "ampere"),
             ("NVIDIA RTX 5000 Ada Generation", "ada"),
             ("NVIDIA RTX PRO 6000 Blackwell Workstation Edition", "blackwell"),
-            ("AMD Radeon RX 6800 XT", "rdna2"),
-            ("AMD Radeon RX 640", "unknown"),
-            ("Radeon RX 640 4GB", "unknown"),
-            ("Radeon RX 790", "unknown"),
-            ("Radeon RX 90700", "unknown"),
-            ("Radeon RX7900XTX", "rdna3"),
-            ("AMD Radeon RX 7900 XTX", "rdna3"),
-            ("AMD Radeon RX 9070 XT", "rdna4"),
-            ("Intel(R) Arc(TM) A770 Graphics", "arc"),
-            ("Intel Arc B580", "arc"),
             ("Microsoft Basic Display Adapter", "unknown"),
         ] {
             assert_eq!(architecture(name), arch, "{name}");

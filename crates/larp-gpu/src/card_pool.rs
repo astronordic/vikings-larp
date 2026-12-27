@@ -2,11 +2,11 @@
 //! Small device-local overwrite-before-read buffers placed together in 4 MiB
 //! heaps (`LARP_CARD_POOL`, on by default; `0` disables).
 //!
-//! Every committed resource in device-local memory costs 256 KiB of VRAM on
-//! AMD (and a kernel paging call on all GPUs) even for a 256-byte indirect
-//! budget or a few-dozen-byte piece-hash buffer. Packing buffers <= 256 KiB
-//! that are always written before read into 4 MiB heaps (64 KiB slots) with
-//! refcount-gated reclamation avoids both VRAM bloat and kernel alloc churn.
+//! Every committed resource in device-local memory costs a kernel paging call
+//! and heap padding even for a 256-byte indirect budget or a few-dozen-byte
+//! piece-hash buffer. Packing buffers <= 256 KiB that are always written before
+//! read into 4 MiB heaps (64 KiB slots) with refcount-gated reclamation avoids
+//! both.
 //!
 //! Buffers that rely on OS zero-initialization (title buffer copies that may
 //! be read unwritten) do NOT use this pool.

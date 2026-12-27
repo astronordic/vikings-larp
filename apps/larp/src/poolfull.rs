@@ -453,7 +453,6 @@ mod tests {
         assert!(!detoured.get());
     }
 
-    #[cfg(windows)]
     mod run {
         use super::*;
         use std::ffi::c_void;

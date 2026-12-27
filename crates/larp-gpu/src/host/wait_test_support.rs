@@ -109,7 +109,6 @@ fn sparse_unmap_waits_for_pending_copies() {
     assert!(unsafe { host.copy_fence.GetCompletedValue() } >= pending);
 }
 
-#[cfg(windows)]
 fn transfer_word(host: &Host, heap: D3D12_HEAP_TYPE, state: D3D12_RESOURCE_STATES) -> ID3D12Resource {
     // Committed staging buffers avoid allocating two full-size pooled heaps.
     let desc = D3D12_RESOURCE_DESC {
@@ -138,8 +137,7 @@ fn transfer_word(host: &Host, heap: D3D12_HEAP_TYPE, state: D3D12_RESOURCE_STATE
 }
 
 // Run this exact test in separate processes with LARP_TILES_AFTER_COPIES
-// unset (AMD default), 0 and 1. The host caches that policy on first use.
-#[cfg(windows)]
+// unset, 0 and 1. The host caches that policy on first use.
 #[test]
 #[ignore = "requires an isolated process and a hardware D3D12 adapter with tiled resources tier 2"]
 fn sparse_idle_geometry_unmap_orders_later_copy() {
@@ -151,8 +149,7 @@ fn sparse_idle_geometry_unmap_orders_later_copy() {
     assert!(hardware_adapter(&desc), "requires a hardware adapter");
     let setting = std::env::var("LARP_TILES_AFTER_COPIES").ok();
     let ordered = match setting.as_deref().map(str::trim) {
-        None => desc.VendorId == 0x1002,
-        Some("0") => false,
+        None | Some("0") => false,
         Some("1") => true,
         _ => panic!("unset LARP_TILES_AFTER_COPIES or use 0 or 1"),
     };

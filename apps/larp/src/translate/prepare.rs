@@ -10,12 +10,11 @@ use anyhow::Result;
 use larp_gpu::pipeline::MemoryLimit;
 use larp_hle::modules::d3d12x;
 use larp_shader::HwStage;
-use larp_shader::emit::{self, host};
+use larp_shader::emit::host;
 
 use super::discovery::{self, Found};
 use super::{VertexStubs, check_pipeline, lock, open_host, worker_threads};
 
-#[cfg(windows)]
 mod working_set;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -620,14 +619,12 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
     // This pool starts before discovery, so unlike a batch it cannot cap
     // an excessive --jobs value by the number of containers in advance.
-    let amd = emit::host_is_amd();
-    let threads = worker_threads(jobs, logical, pipelines, amd, |n| n).min(logical.max(24));
+    let threads = worker_threads(jobs, logical, pipelines, |n| n).min(logical.max(24));
     let slots = || worker_budget(pipelines, threads, larp_gpu::pipeline::compile_budget);
     let queue = Queue::default();
     let stats = Mutex::new(Stats::default());
     // A failed stub pair does not identify a failing gameplay pipeline.
-    // Keep a small sample of actual check errors, even on software devices
-    // that bypass the native compiler guard.
+    // Keep a small sample of actual check errors.
     #[cfg(feature = "diagnostics")]
     let rejection_samples = std::sync::atomic::AtomicUsize::new(0);
     let start = Instant::now();
@@ -643,7 +640,6 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
         std::thread::Builder::new().name("larp-prepare-limits".into()).spawn_scoped(scope, || {
             let limit = prepare_stall_limit();
             let mut clock = StallClock::new(Instant::now());
-            #[cfg(windows)]
             let mut recovery = working_set::Recovery::from_env();
             queue.report_status(PROGRESS_INTERVAL, print_status, || {
                 let (done, total) = {
@@ -659,7 +655,6 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
                 }
             }, || {
                 // The last admission sample may be stale after a long driver call.
-                #[cfg(windows)]
                 if pipelines && recovery.try_trim(|| slots().1) {
                     print_status("memory       physical memory was short, the process's idle pages were given back".into());
                     queue.ready.notify_all();
@@ -683,13 +678,11 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
                     let used = !drawn.is_empty() && drawn.contains(name);
                     // An untranslated program can still have a replacement with
                     // its own interface. Only then do we learn its stage here.
-                    if (!amd || !larp_gpu::pipeline::left_out_on_amd(name))
-                        && shader.as_ref().map_or(true, |s| mode.wants_pipeline(s.stage, used))
-                    {
+                    if shader.as_ref().map_or(true, |s| mode.wants_pipeline(s.stage, used)) {
                         shader = larp_gpu::pipeline::shader_for_preparation(&bytes, name, shader);
                         if let Ok(s) = &shader {
                             check = mode.check_resolved(s.stage, used, mesh_support, || {
-                                let result = check_pipeline(device, name, s, &mut stubs);
+                                let result = check_pipeline(device, s, &mut stubs);
                                 #[cfg(feature = "diagnostics")]
                                 if let Err(error) = &result
                                     && rejection_samples.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 4

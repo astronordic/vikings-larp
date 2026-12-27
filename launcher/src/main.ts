@@ -111,8 +111,6 @@ const TITLE_CASE: Values = {
   borderless: 'Borderless',
   windowed: 'Windowed',
   dlss: 'DLSS',
-  fsr: 'FSR',
-  xess: 'XeSS',
   rcas: 'RCAS',
   cas: 'CAS',
   off: 'Off',
@@ -260,32 +258,9 @@ function compactGpuName(gpu: string | null | undefined): string {
   if (!gpu) return hardware ? 'No GPU reported' : 'Detecting…'
   return gpu
     .replace(/\bNVIDIA\s+GeForce\s+/i, '')
-    .replace(/\bAMD\s+Radeon\s+/i, 'Radeon ')
-    .replace(/\bIntel\(R\)\s+/i, 'Intel ')
     .replace(/\(TM\)|\(R\)/g, '')
     .replace(/\s+/g, ' ')
     .trim()
-}
-
-function isNvidiaGpu(): boolean {
-  return !hardware?.gpu || /nvidia|geforce|rtx|gtx/i.test(hardware.gpu)
-}
-
-function isIntelGpu(): boolean {
-  return Boolean(hardware?.gpu && /\bintel\b|\barc\b/i.test(hardware.gpu))
-}
-
-function frameGenerationOptions(): SegmentedOption[] {
-  const gen = settingValue('frame_generator')
-  const xessNonIntel = gen === 'xess' && !isIntelGpu()
-  const fsrOnly2x = gen === 'fsr'
-  if (!xessNonIntel && !fsrOnly2x) return segmentedTitleControls.frame_generation
-  const reason = fsrOnly2x
-    ? 'FSR Frame Generation supports 2× only.'
-    : 'Intel XeSS Frame Generation runs at 2× on NVIDIA/AMD GPUs (3×/4× require Intel Arc).'
-  return segmentedTitleControls.frame_generation.map(opt =>
-    opt.value === '3x' || opt.value === '4x' ? { ...opt, disabled: true, title: reason } : opt,
-  )
 }
 
 function larpRootDir(): string {
@@ -337,7 +312,6 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
   const up = settingValue('upscaler')
   const fg = settingValue('frame_generation')
   const fgOff = fg === 'default' || fg === 'off'
-  const gen = settingValue('frame_generator')
 
   if (key === 'upscaler_mode' || key === 'upscaler_sharpening') {
     if (up === 'off') return { disabled: true, offHint: 'Only when Upscaler is enabled.' }
@@ -349,31 +323,24 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
     return { disabled: true, offHint: 'Turn on Frame Warp to adjust its reach.' }
   }
   if (key === 'dlssPreset' || key === 'ray_reconstruction' || key === 'dlssInt8') {
-    if (up === 'off' || up === 'fsr' || up === 'xess') {
+    if (up === 'off') {
       return { disabled: true, offHint: 'Only when Upscaler is set to DLSS or Auto.' }
     }
   }
-  if (key === 'beer_rr' && !isNvidiaGpu()) {
-    return { disabled: true, offHint: 'Needs a GeForce RTX card: it runs on DLSS Ray Reconstruction.' }
-  }
   if (key === 'upscaler_sharpener') {
-    if (up === 'off' || up === 'fsr' || up === 'xess') {
-      return { disabled: true, offHint: 'Only when Upscaler is set to DLSS or Auto (FSR/XeSS handle sharpening).' }
+    if (up === 'off') {
+      return { disabled: true, offHint: 'Only when Upscaler is set to DLSS or Auto.' }
     }
     const sharp = settingValue('upscaler_sharpening')
     if (sharp === 'off') {
       return { disabled: true, offHint: 'Turn on Upscaler Sharpening above to choose RCAS or CAS.' }
     }
   }
-  if (key === 'frame_generator') {
-    if (fgOff) return { disabled: true, offHint: 'Turn on Frame Generation above to choose DLSS, FSR, or XeSS.' }
-  }
   if ((key === 'asyncCompute' || key === 'subrenderWorkers') && config.launch.cpuProfile !== 'custom') {
     return { disabled: true, offHint: 'Set by the CPU Profile. Choose Custom to change it.' }
   }
   if (key === 'useMfgUnlocker') {
     if (fgOff) return { disabled: true, offHint: 'Turn on Frame Generation above to use MFG-Unlocker.' }
-    if (gen === 'fsr' || gen === 'xess') return { disabled: true, offHint: 'Only used with DLSS Frame Generation.' }
   }
   return { disabled: false }
 }
@@ -601,15 +568,6 @@ function saveTitleSetting(key: string, nextValue: string, label?: string, deboun
       (key === 'upscaler' && nextValue !== 'default' && nextValue !== 'dlss'))
   ) {
     values.beer_rr = pendingSettingWrites.beer_rr = 'off'
-  }
-
-  // Clamp 3x/4x down to 2x when switching to a generator that caps this GPU at 2x.
-  if (key === 'frame_generator' && (nextValue === 'fsr' || (nextValue === 'xess' && !isIntelGpu()))) {
-    const fg = settingValue('frame_generation')
-    if (fg === '3x' || fg === '4x') {
-      values.frame_generation = '2x'
-      pendingSettingWrites.frame_generation = '2x'
-    }
   }
 
   const readable = label ?? definitions.get(key)?.label ?? key
@@ -926,9 +884,7 @@ function renderSegmentedHtml(
   return `<div class="segmented" role="radiogroup" aria-label="${esc(key)}">${options
     .map(opt => {
       const pressed = opt.matches ? opt.matches.includes(current) : current === opt.value
-      const isDisabled = disabled || Boolean(opt.disabled)
-      const titleAttr = opt.title ? ` title="${esc(opt.title)}"` : ''
-      return `<button type="button" class="seg-btn" data-seg-kind="${kind}" data-seg-key="${esc(key)}" data-seg-value="${esc(opt.value)}" aria-pressed="${pressed}"${titleAttr}${isDisabled ? ' disabled' : ''}>${esc(opt.label)}</button>`
+      return `<button type="button" class="seg-btn" data-seg-kind="${kind}" data-seg-key="${esc(key)}" data-seg-value="${esc(opt.value)}" aria-pressed="${pressed}"${disabled ? ' disabled' : ''}>${esc(opt.label)}</button>`
     })
     .join('')}</div>`
 }
@@ -1160,12 +1116,9 @@ function renderFirstRunSetup(): string {
 }
 
 function renderMfgBannerOnPlay(): string {
-  if (!isNvidiaGpu()) return ''
   const stack = dlssFgStackState()
   const fgVal = settingValue('frame_generation')
   const fgActive = fgVal !== 'default' && fgVal !== 'off'
-  const genVal = settingValue('frame_generator')
-  const usingDlssFg = fgActive && genVal !== 'fsr' && genVal !== 'xess'
 
   if (!stack.checked) return ''
 
@@ -1179,7 +1132,7 @@ function renderMfgBannerOnPlay(): string {
             <strong>MFG-Unlocker v1.7.3</strong>
             <span class="mfg-inline-sub">${
               enabled
-                ? usingDlssFg
+                ? fgActive
                   ? 'Active · DLSS Frame Gen unlocked for RTX 20/30/40'
                   : 'Ready · unlocks DLSS Frame Gen (2×–4×) on RTX 20/30/40'
                 : 'Installed but turned off'
@@ -1188,7 +1141,7 @@ function renderMfgBannerOnPlay(): string {
         </div>
         <div class="mfg-inline-actions">
           ${
-            !usingDlssFg
+            !fgActive
               ? `<button type="button" class="btn sm" data-action="apply-best-preset">Enable DLSS FG 2×</button>`
               : ''
           }
@@ -1206,7 +1159,7 @@ function renderMfgBannerOnPlay(): string {
         <span class="dot warn"></span>
         <span>
           <strong>Unlock Native DLSS Frame Generation</strong>
-          <span class="mfg-inline-sub">Install Streamline + built-in MFG-Unlocker (RTX 20/30/40) — much cleaner than FSR FG.</span>
+          <span class="mfg-inline-sub">Install Streamline + built-in MFG-Unlocker (RTX 20/30/40).</span>
         </span>
       </div>
       <div class="mfg-inline-actions">
@@ -1217,40 +1170,10 @@ function renderMfgBannerOnPlay(): string {
     </div>`
 }
 
-function renderXessBannerOnPlay(): string {
-  if (!runtimesChecked) return ''
-  const up = settingValue('upscaler')
-  const fg = settingValue('frame_generation')
-  const fgActive = fg !== 'default' && fg !== 'off'
-  const gen = settingValue('frame_generator')
-  const wantsXess = up === 'xess' || (fgActive && gen === 'xess')
-  if (!wantsXess) return ''
-  const missing = packages.some(pkg => pkg.id === 'xess' && pkg.status === 'Missing')
-  if (!missing) return ''
-  const unavailable = !config.paths.larpExe
-  const disabled = unavailable || runtimeBusy || isBusyProcess() || updateInstalling
-  return `
-    <div class="mfg-inline-bar is-missing">
-      <div class="mfg-inline-info">
-        <span class="dot warn"></span>
-        <span>
-          <strong>Intel XeSS 3.0.2 Runtime Required</strong>
-          <span class="mfg-inline-sub">Download verified Intel XeSS SR + Frame Gen + XeLL DLLs in one click.</span>
-        </span>
-      </div>
-      <div class="mfg-inline-actions">
-        <button type="button" class="btn sm primary" data-runtime="xess" data-unavailable="${unavailable}"${disabled ? ' disabled' : ''}>
-          ${icons.download}<span>Install XeSS</span>
-        </button>
-      </div>
-    </div>`
-}
-
 function renderQuickGraphicsInner(): string {
   const up = settingValue('upscaler')
   const fg = settingValue('frame_generation')
   const fgOff = fg === 'default' || fg === 'off'
-  const gen = settingValue('frame_generator')
 
   const row = (label: string, hint: string, control: string): string => `
       <div class="quick-item">
@@ -1280,13 +1203,8 @@ function renderQuickGraphicsInner(): string {
       )}
       ${row(
         'Frame generation',
-        !fgOff && gen === 'xess' && !isIntelGpu()
-          ? 'Intel XeSS runs at 2× on NVIDIA/AMD (3×/4× require Intel Arc).'
-          : !fgOff && gen === 'fsr'
-            ? 'AMD FSR inserts 1 generated frame (2×) on any GPU.'
-            : 'Inserts generated frames between rendered ones.',
-        renderSegmentedHtml('setting', 'frame_generation', fg, frameGenerationOptions()) +
-          renderSegmentedHtml('setting', 'frame_generator', gen, segmentedTitleControls.frame_generator, fgOff),
+        'Inserts generated frames between rendered ones.',
+        renderSegmentedHtml('setting', 'frame_generation', fg, segmentedTitleControls.frame_generation),
       )}
       ${row(
         'FPS cap',
@@ -1304,7 +1222,6 @@ function renderQuickGraphicsInner(): string {
         </div>
       </div>
     </div>
-    ${renderXessBannerOnPlay()}
     ${renderMfgBannerOnPlay()}`
 }
 
@@ -1320,7 +1237,7 @@ function renderFactsBarInner(): string {
   const gpuLine = vram ? `${gpuShort} · ${vram}` : gpuShort
   const gameName = config.paths.gameDir ? baseName(config.paths.gameDir) : 'Not set'
   const verifiedCount = standardRuntimes().filter(p => p.status === 'Verified').length
-  const totalCount = standardRuntimes().length || 10
+  const totalCount = standardRuntimes().length || 8
   const rtOk = runtimesChecked && verifiedCount === totalCount
   const rtLabel = !runtimesChecked
     ? 'Checking runtimes…'
@@ -1436,8 +1353,7 @@ function renderTitleSettingRow(def: Definition): string {
         <span class="slider-readout ${sl.isDefault ? 'is-default' : ''}" id="slider-readout-${esc(def.key)}">${esc(sl.text)}</span>
       </div>`
   } else if (!isRes && segmentedTitleControls[def.key]) {
-    const segOptions = def.key === 'frame_generation' ? frameGenerationOptions() : segmentedTitleControls[def.key]
-    controlHtml = renderSegmentedHtml('setting', def.key, current, segOptions, dim.disabled)
+    controlHtml = renderSegmentedHtml('setting', def.key, current, segmentedTitleControls[def.key], dim.disabled)
   } else if (!isRes && isBinarySwitchDef(def)) {
     controlHtml = renderSegmentedHtml(
       'setting',
@@ -1709,23 +1625,7 @@ function renderShareSettings(): string {
 }
 
 function renderUpscalingCallout(): string {
-  const nvidia = isNvidiaGpu()
   const stack = dlssFgStackState()
-
-  if (!nvidia) {
-    return `
-      <div class="callout" role="note">
-        <div class="callout-body">
-          <span class="callout-icon">${icons.info}</span>
-          <p class="callout-text">
-            <strong>Recommended Setup:</strong> Enable <strong>FSR Quality</strong> and <strong>FSR 2× Frame Generation</strong> for smooth 60+ FPS on AMD and Intel GPUs.
-          </p>
-        </div>
-        <div class="callout-actions">
-          <button type="button" class="btn sm primary" data-action="apply-best-preset">Apply FSR 2× Setup</button>
-        </div>
-      </div>`
-  }
 
   const needsInstall = stack.checked && (!stack.streamlineReady || !stack.mfgReady)
   return `
@@ -1733,7 +1633,7 @@ function renderUpscalingCallout(): string {
       <div class="callout-body">
         <span class="callout-icon">${icons.spark}</span>
         <p class="callout-text">
-          <strong>Native DLSS Frame Gen (RTX 20/30/40/50):</strong> Built-in <strong>MFG-Unlocker v1.7.3</strong> unlocks NVIDIA Streamline DLSS Frame Generation (2×–4×) + Reflex with far cleaner image quality than FSR Frame Gen.
+          <strong>Native DLSS Frame Gen (RTX 20/30/40/50):</strong> Built-in <strong>MFG-Unlocker v1.7.3</strong> unlocks NVIDIA Streamline DLSS Frame Generation (2×–4×) + Reflex.
         </p>
       </div>
       <div class="callout-actions">
@@ -1750,16 +1650,12 @@ function renderUpscalingCallout(): string {
 function renderDlssRuntimeCallouts(): string {
   if (!runtimesChecked) return ''
   const dlssAvailable = !getFieldDimState('dlssInt8').disabled
-  const fg = settingValue('frame_generation')
-  const fgActive = fg !== 'default' && fg !== 'off'
-  const wantsXess = settingValue('upscaler') === 'xess' || (fgActive && settingValue('frame_generator') === 'xess')
   const nr = settingValue('neural_rendering') === 'on'
   const gpu = hardware?.gpu ?? ''
   const features = [
     { enabled: settingValue('frame_warp') === 'on', id: 'dlss-latewarp', label: 'Reflex 2 Frame Warp' },
     { enabled: nr && /RTX\s*50\d\d/i.test(gpu), id: 'dlss-nr', label: 'signed DLSS 5 Neural Rendering' },
     { enabled: nr && /RTX\s*[234]0\d\d/i.test(gpu), id: 'dlss-nr-compat', label: 'unsigned openNR for DLSS 5' },
-    { enabled: wantsXess, id: 'xess', label: 'Intel XeSS 3.0.2' },
     { enabled: dlssAvailable && settingValue('ray_reconstruction') === 'on', id: 'dlss-rr', label: 'DLSS Ray Reconstruction' },
     { enabled: dlssAvailable && config.launch.dlssInt8 !== 'off', id: 'dlss-int8', label: 'DLSS INT8 Accelerator' },
   ]
@@ -2753,7 +2649,7 @@ function renderRuntimes(): string {
             <span class="card-title">Standard Runtimes &amp; MFG-Unlocker</span>
             <span class="readiness-pill">
               <span class="dot ${verifiedCount === standardRuntimes().length && packages.length > 0 ? 'ok' : 'warn'}"></span>
-              <span>${verifiedCount}/${standardRuntimes().length || 10} Verified</span>
+              <span>${verifiedCount}/${standardRuntimes().length || 8} Verified</span>
             </span>
           </div>
           <div class="runtimes-dir">
@@ -3758,32 +3654,17 @@ async function importSettings(): Promise<void> {
 }
 
 function applyBestPreset(): void {
-  const nvidia = isNvidiaGpu()
-  if (nvidia) {
-    config.launch.useMfgUnlocker = true
-    void saveConfig('MFG-Unlocker: On').catch(() => undefined)
-    pendingSettingWrites.upscaler = 'dlss'
-    pendingSettingWrites.upscaler_mode = 'quality'
-    pendingSettingWrites.frame_generation = '2x'
-    pendingSettingWrites.frame_generator = 'dlss'
-    pendingSettingWrites.reflex = 'on'
-    values.upscaler = 'dlss'
-    values.upscaler_mode = 'quality'
-    values.frame_generation = '2x'
-    values.frame_generator = 'dlss'
-    values.reflex = 'on'
-    void flushSettingWrites('DLSS Quality + DLSS FG 2× + Reflex')
-  } else {
-    pendingSettingWrites.upscaler = 'fsr'
-    pendingSettingWrites.upscaler_mode = 'quality'
-    pendingSettingWrites.frame_generation = '2x'
-    pendingSettingWrites.frame_generator = 'fsr'
-    values.upscaler = 'fsr'
-    values.upscaler_mode = 'quality'
-    values.frame_generation = '2x'
-    values.frame_generator = 'fsr'
-    void flushSettingWrites('FSR Quality + FSR FG 2×')
-  }
+  config.launch.useMfgUnlocker = true
+  void saveConfig('MFG-Unlocker: On').catch(() => undefined)
+  pendingSettingWrites.upscaler = 'dlss'
+  pendingSettingWrites.upscaler_mode = 'quality'
+  pendingSettingWrites.frame_generation = '2x'
+  pendingSettingWrites.reflex = 'on'
+  values.upscaler = 'dlss'
+  values.upscaler_mode = 'quality'
+  values.frame_generation = '2x'
+  values.reflex = 'on'
+  void flushSettingWrites('DLSS Quality + DLSS FG 2× + Reflex')
   refreshSettingsViewPreservingFocus()
 }
 
@@ -4371,9 +4252,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       const stack = dlssFgStackState()
       const toInstall = stack.missingIds.length ? stack.missingIds : ['streamline', 'mfg']
       await installRuntimeIds(toInstall)
-      if (isNvidiaGpu()) {
-        applyBestPreset()
-      }
+      applyBestPreset()
       break
     }
     case 'reload-settings':

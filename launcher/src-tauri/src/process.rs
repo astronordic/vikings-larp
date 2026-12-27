@@ -57,7 +57,6 @@ pub struct Line {
 enum Running {
     Started(Child),
     /// By the game itself, to replace the one before.
-    #[cfg(windows)]
     Restarted(crate::platform::restarted::Restarted),
 }
 
@@ -65,7 +64,6 @@ impl Running {
     fn id(&self) -> u32 {
         match self {
             Self::Started(child) => child.id(),
-            #[cfg(windows)]
             Self::Restarted(game) => game.id(),
         }
     }
@@ -73,7 +71,6 @@ impl Running {
     fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
         match self {
             Self::Started(child) => child.try_wait(),
-            #[cfg(windows)]
             Self::Restarted(game) => game.try_wait(),
         }
     }
@@ -81,7 +78,6 @@ impl Running {
     fn kill(&mut self) -> std::io::Result<()> {
         match self {
             Self::Started(child) => child.kill(),
-            #[cfg(windows)]
             Self::Restarted(game) => game.kill(),
         }
     }
@@ -108,12 +104,9 @@ pub struct Runner {
 }
 
 pub fn command(path: impl AsRef<std::ffi::OsStr>) -> Command {
+    use std::os::windows::process::CommandExt;
     let mut command = Command::new(path);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     command
 }
 
@@ -121,7 +114,6 @@ fn ps_single_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
 
-#[cfg(windows)]
 pub(crate) fn run_nvprofile_elevated(exe: &Path, root: &Path) -> bool {
     let script = format!(
         "$p = Start-Process -FilePath {} -ArgumentList 'nvprofile' -WorkingDirectory {} -Verb RunAs -Wait -PassThru; exit $p.ExitCode",
@@ -132,11 +124,6 @@ pub(crate) fn run_nvprofile_elevated(exe: &Path, root: &Path) -> bool {
         .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
         .status()
         .is_ok_and(|s| s.success() || s.code() == Some(3))
-}
-
-#[cfg(not(windows))]
-pub(crate) fn run_nvprofile_elevated(_exe: &Path, _root: &Path) -> bool {
-    false
 }
 
 /// Warns in the launcher console before Play / Prepare Shaders when foreign
@@ -172,10 +159,7 @@ fn warn_foreign_shaders(config: &Config, root: &Path, output: &mut Output) {
 /// `vodka.exe` before launching Play; prompts UAC once only when exit code 2
 /// indicates the profile needs administrator privileges to be created/updated.
 fn ensure_nvprofile(exe: &Path, root: &Path, output: &mut Output) {
-    let is_nvidia = crate::hardware::detect()
-        .gpu
-        .is_some_and(|gpu| gpu.to_ascii_lowercase().contains("nvidia"));
-    if !is_nvidia || !exe.is_file() {
+    if !exe.is_file() || !crate::hardware::cards().iter().any(|(_, card)| card.VendorId == crate::hardware::NVIDIA) {
         return;
     }
     let status = match crate::pcsetup::within(command(exe).current_dir(root).arg("nvprofile"), crate::pcsetup::HELPER_LIMIT) {
@@ -319,12 +303,9 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_SHADER_REPLACE",
     "LARP_DATA_DIR",
     "LARP_DLSS_PATH",
-    "LARP_FSR_PATH",
-    "LARP_XESS_PATH",
     "LARP_STREAMLINE_DIR",
     "LARP_MNK_BINDINGS",
     "LARP_OVERLAY_THEME",
-    "LARP_XESS_FG",
     "LARP_MFG_UNLOCKER",
     "LARP_DLSS_PRESET",
     "LARP_DLSS_INT8",
@@ -455,66 +436,28 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     // rendering options as Play. It must not write bindings or plugin files.
     let dlss_dir = resolve_runtime_dir(root, &paths.game_dir, "dlss", "nvngx_dlss.dll")
         .unwrap_or_else(|| root.join("dlss"));
-    let fsr_dir = resolve_runtime_dir(
-        root,
-        &paths.game_dir,
-        "fsr",
-        "amd_fidelityfx_loader_dx12.dll",
-    )
-    .unwrap_or_else(|| root.join("fsr"));
-    let xess_dir = resolve_runtime_dir(root, &paths.game_dir, "xess", "libxess.dll")
-        .or_else(|| resolve_runtime_dir(root, &paths.game_dir, "xess", "libxess_fg.dll"))
-        .unwrap_or_else(|| root.join("xess"));
     let streamline_dir =
         resolve_runtime_dir(root, &paths.game_dir, "streamline", "sl.interposer.dll");
-    child
-        .env("LARP_DLSS_PATH", dlss_dir)
-        .env("LARP_FSR_PATH", fsr_dir)
-        .env("LARP_XESS_PATH", &xess_dir);
+    child.env("LARP_DLSS_PATH", dlss_dir);
     if let Some(ref dir) = streamline_dir {
         child.env("LARP_STREAMLINE_DIR", dir);
     }
-    let saved_settings = if paths.data_dir.is_absolute() {
-        crate::settings::load(&paths.data_dir).unwrap_or_default()
-    } else {
-        Values::new()
-    };
-    let xess_fg_mult = if saved_settings
-        .get("frame_generator")
-        .map(String::as_str)
-        == Some("xess")
-    {
-        match saved_settings.get("frame_generation").map(String::as_str) {
-            Some("2x") => Some("2"),
-            Some("3x") => Some("3"),
-            Some("4x") => Some("4"),
-            _ => None,
-        }
-    } else {
-        None
-    };
-    if let Some(mult) = xess_fg_mult {
-        if kind == Kind::Play {
-            child.env("LARP_XESS_FG", mult);
-        }
-    } else {
-        match resolve_mfg_unlocker(root, &paths.game_dir, launch, streamline_dir.is_some()) {
-            Ok(Some(mfg)) => {
-                child.env("LARP_MFG_UNLOCKER", mfg);
-                if kind == Kind::Play {
-                    // TEQUILA already configures the unlocker: keep its first-launch menu closed.
-                    let ini = root.join(MFG_UI_INI);
-                    let text = fs::read_to_string(&ini).unwrap_or_default();
-                    if let Some(seen) = mfg_menu_marked_seen(&text) {
-                        if let Err(error) = fs::write(&ini, seen) {
-                            eprintln!("could not write {}: {error}", ini.display());
-                        }
+    match resolve_mfg_unlocker(root, &paths.game_dir, launch, streamline_dir.is_some()) {
+        Ok(Some(mfg)) => {
+            child.env("LARP_MFG_UNLOCKER", mfg);
+            if kind == Kind::Play {
+                // TEQUILA already configures the unlocker: keep its first-launch menu closed.
+                let ini = root.join(MFG_UI_INI);
+                let text = fs::read_to_string(&ini).unwrap_or_default();
+                if let Some(seen) = mfg_menu_marked_seen(&text) {
+                    if let Err(error) = fs::write(&ini, seen) {
+                        eprintln!("could not write {}: {error}", ini.display());
                     }
                 }
             }
-            Err(error) if kind == Kind::Play => return Err(error),
-            _ => {}
         }
+        Err(error) if kind == Kind::Play => return Err(error),
+        _ => {}
     }
     if launch.resolution != DEFAULT {
         let resolution = SETTINGS.iter().find(|def| def.key == "resolution").unwrap();
@@ -687,7 +630,6 @@ fn progress(text: &str) -> Option<(u64, u64)> {
 
 /// The process that replaces the game, from the line of the one that started it
 /// (`larp_hle::modules::lifecycle::relaunch`).
-#[cfg(windows)]
 fn restarted_as(text: &str) -> Option<u32> {
     let (_, pid) = text.split_once("relaunch: started pid=")?;
     pid.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
@@ -873,7 +815,7 @@ impl Runner {
             if let Some(child) = active.child.as_mut()
                 && child.try_wait()?.is_none()
             {
-                if cfg!(windows) && game {
+                if game {
                     let (runner, pid) = (self.clone(), child.id());
                     thread::spawn(move || runner.close_game(pid, limit));
                 } else {
@@ -889,7 +831,6 @@ impl Runner {
         let from = Instant::now();
         loop {
             // (again each time: it may not have had its window yet)
-            #[cfg(windows)]
             crate::platform::close::ask(pid);
             thread::sleep(Duration::from_millis(500).min(limit.saturating_sub(from.elapsed())));
             let mut active = self.active.lock().unwrap();
@@ -937,6 +878,9 @@ impl Runner {
         ensure!(active.kind.is_none(), "An operation is already running");
         config.validate()?;
         let root = runtime_dir(&config.paths.larp_exe)?;
+        if kind != Kind::Profile {
+            crate::hardware::ensure_supported()?;
+        }
         if kind == Kind::Play {
             crate::runtimes::ensure_required(&root)?;
         }
@@ -1117,7 +1061,6 @@ impl Runner {
     fn execute(&self, mut command: Command, output: &mut Output) -> Result<RunReport> {
         let mut active = self.active.lock().unwrap();
         ensure!(!active.cancelled, "Operation canceled");
-        #[cfg(windows)]
         let program = PathBuf::from(command.get_program());
         let mut started = unix_time();
         let mut child = command.spawn().context("Starting vikings-larp.exe")?;
@@ -1147,7 +1090,6 @@ impl Runner {
         let mut exit = None;
         let mut disconnected = false;
         let mut exited_at = None;
-        #[cfg(windows)]
         let mut next = None;
         while exit.is_none() || !disconnected {
             let mut lines = Vec::new();
@@ -1168,7 +1110,6 @@ impl Runner {
             }
             let mut update = None;
             for line in &lines {
-                #[cfg(windows)]
                 if output.status.kind == Kind::Play
                     && let Some(pid) = restarted_as(&line.text)
                 {
@@ -1222,7 +1163,6 @@ impl Runner {
             }
             // The game restarted itself: the run goes on in the new process, which prints into the
             // same pipes.
-            #[cfg(windows)]
             if exit.is_some()
                 && let Some(game) = next.take()
             {
@@ -1417,8 +1357,6 @@ fn diagnose_exit_code(kind: Kind, code: Option<i32>, crash: &Evidence) -> String
                 "Crash (0xC0000005 in the shader compiler of the NVIDIA driver): This place is known from driver 621.47. Click Play again: finished shaders are kept. If it repeats, try another driver version.".into()
             } else if let Some(name) = fault.and_then(|fault| crash.mod_near(fault)) {
                 format!("Crash (0xC0000005): The mod {name} was running in the part of the game that crashed. Turn off your mods and play the same part again. If the crash is gone, turn them on again one at a time.")
-            } else if module == "amdxc64.dll" {
-                "Crash (0xC0000005 in AMD shader compiler): Update your AMD Radeon driver, delete the cache folder, and try Series S.".into()
             } else if module == "nvwgf2umx.dll" || module.starts_with("sl.interposer") || module.contains("mfgunlocker") {
                 "Crash (0xC0000005 in NVIDIA / Frame Gen driver): Try turning off Built-in MFG-Unlocker or Frame Generation, and update your NVIDIA driver.".into()
             } else if module == "d3d12core.dll" {
@@ -1462,7 +1400,7 @@ fn diagnose_exit_code(kind: Kind, code: Option<i32>, crash: &Evidence) -> String
             diagnose_cpp_exception(kind, &report.unwrap_or_default())
         }
         78 => {
-            "Unsupported GPU (exit 78): Your GPU does not support DirectX 12 Hardware Ray Tracing (DXR), which this title requires (RTX 20-series / RX 6000-series or newer).".into()
+            "Unsupported GPU (exit 78): Your GPU does not support DirectX 12 Hardware Ray Tracing (DXR), which this title requires (RTX 20-series or newer).".into()
         }
         _ => format!("{} ended with exit code {raw} ({hex:#010x})", kind.label()),
     }
@@ -1604,7 +1542,6 @@ mod tests {
     }
 
     /// A run that printed `lines` and ended with `code`.
-    #[cfg(windows)]
     fn ended(code: u32, lines: &[&str]) -> RunReport {
         use std::os::windows::process::ExitStatusExt;
         let mut clues = Clues::default();
@@ -1624,13 +1561,11 @@ mod tests {
     }
 
     /// How that run is reported.
-    #[cfg(windows)]
     fn reported(code: u32, lines: &[&str]) -> String {
         reported_with(code, lines, "")
     }
 
     /// The same with `file`, what the run wrote to `crashes.log`.
-    #[cfg(windows)]
     fn reported_with(code: u32, lines: &[&str], file: &str) -> String {
         let temp = tempfile::tempdir().unwrap();
         // Another run's report, just as fresh, must not explain this one.
@@ -1639,7 +1574,7 @@ mod tests {
         fs::write(
             data.join("7952987A").join("crashes.log"),
             format!(
-                "unix time {0}, process 41\nlarp: unhandled exception 0xc0000005 at amdxc64.dll+0x1\nos error 1455\n\
+                "unix time {0}, process 41\nlarp: unhandled exception 0xc0000005 at nvwgf2umx.dll+0x1\nos error 1455\n\
                  unix time {0}, process 42\n{file}\n",
                 unix_time() + 1
             ),
@@ -1648,7 +1583,6 @@ mod tests {
         diagnose_exit(Kind::Play, ended(code, lines), temp.path(), &data, || lines.contains(&UNSTABLE))
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_crash_report_cut_short_on_stderr_still_names_the_mod() {
         let report = fault(crash::ACCESS_VIOLATION, &format!("{GAME}+0x1234"), &["ntdll.dll+0x1", "Trainer.dll+0x20"]);
@@ -1660,7 +1594,6 @@ mod tests {
         assert!(message.contains("The mod Trainer.dll was running"), "{message}");
     }
 
-    #[cfg(windows)]
     #[test]
     fn the_window_does_not_wait_for_the_reason_of_a_crash() {
         let temp = tempfile::tempdir().unwrap();
@@ -1686,7 +1619,6 @@ mod tests {
     /// Stands for a hardware error in the log of Windows.
     const UNSTABLE: &str = "hardware error";
 
-    #[cfg(windows)]
     #[test]
     fn hardware_errors_explain_only_crashes_without_a_known_cause() {
         let access = |place: &str| fault(crash::ACCESS_VIOLATION, place, &[]);
@@ -1725,7 +1657,6 @@ mod tests {
 
     const GAME: &str = "larp-image-b99f876b74d4a77f.dll";
 
-    #[cfg(windows)]
     #[test]
     fn a_crash_is_named_by_its_place_and_not_by_its_callers() {
         let access = |place: &str, callers: &[&str]| reported(crash::ACCESS_VIOLATION, &[&fault(crash::ACCESS_VIOLATION, place, callers)]);
@@ -1733,10 +1664,9 @@ mod tests {
         for (place, callers, expected) in [
             // These callers used to choose the advice.
             (game.as_str(), &["nvwgf2umx.dll+0x1", "sl.interposer.dll+0x2"][..], "inside game code"),
-            ("other.dll+0x18", &["amdxc64.dll+0x1", &game], "access violation"),
+            ("other.dll+0x18", &["nvwgf2umx.dll+0x1", &game], "access violation"),
             ("nvwgf2umx.dll+0x18", &[&game], "NVIDIA / Frame Gen driver"),
             ("nvwgf2umx.dll+0xb1722c", &[], "shader compiler of the NVIDIA driver"),
-            ("amdxc64.dll+0x18", &[], "AMD shader compiler"),
             ("D3D12Core.dll+0x1d36be", &["nvwgf2umx.dll+0x1"], "D3D12Core.dll"),
             ("sl.dlss_g.dll+0x3", &["NvPresent64.dll+0x1", "RTSSHooks64.dll+0x2", "sl.dlss_g.dll+0x3"], "RivaTuner"),
             (&format!("{GAME}+0x23cf683"), &[], "Hang Watchdog"),
@@ -1756,7 +1686,6 @@ mod tests {
         crate::assert_translated(&message);
     }
 
-    #[cfg(windows)]
     #[test]
     fn every_message_about_the_end_of_a_run_is_translated() {
         let at = |code: u32, offset: &str| reported(code, &[&fault(code, &format!("{GAME}+{offset}"), &[])]);
@@ -1787,13 +1716,12 @@ mod tests {
         for offset in ["0x1234", "0x23cf683", "0x3e42541", "0x2237178", "0x2219650", "0x1ce6e13"] {
             messages.push(at(crash::BREAKPOINT, offset));
         }
-        for place in ["other.dll+0x18", "amdxc64.dll+0x18", "nvwgf2umx.dll+0x18"] {
+        for place in ["other.dll+0x18", "nvwgf2umx.dll+0x18"] {
             messages.push(reported(crash::ACCESS_VIOLATION, &[&fault(crash::ACCESS_VIOLATION, place, &[])]));
         }
         messages.iter().for_each(|message| crate::assert_translated(message));
     }
 
-    #[cfg(windows)]
     #[test]
     fn the_exception_before_the_end_is_reported_and_not_the_exit_code() {
         let driver = fault(crash::ACCESS_VIOLATION, "nvwgf2umx.dll+0x18", &[]);
@@ -1812,7 +1740,6 @@ mod tests {
         assert!(reported(crash::BREAKPOINT, &[&driver, &own]).contains("appdata0"));
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_game_file_that_cannot_be_read_is_named() {
         let stop = fault(crash::BREAKPOINT, &format!("{GAME}+0x4da6315"), &[]);
@@ -1828,7 +1755,6 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
     #[test]
     fn exit_codes_without_a_name_got_their_own_message() {
         for (code, expected) in [(0xC000_0374, "heap corruption"), (0xC000_00FD, "stack space"), (0xC000_001D, "processor")] {
@@ -1839,7 +1765,6 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_long_wait_for_the_card_is_not_reported_as_a_lost_device() {
         let wait = "larp: host GPU failure: card wait for the relay exceeded LARP_CARD_WAIT_BOUND_S after 30 s, submissions started 12, finished 2; no debug layer messages";
@@ -1851,7 +1776,6 @@ mod tests {
         assert!(reported(0x887A_0005, &[&lost]).contains("DXGI_ERROR_DEVICE_HUNG"));
     }
 
-    #[cfg(windows)]
     #[test]
     fn memory_windows_refused_explains_the_crash_that_follows() {
         let refusal = "larp: Windows commit limit reached while committing 65536 bytes of physical pages: full (os error 1455).";
@@ -1860,7 +1784,6 @@ mod tests {
         assert_eq!(reported(crash::FAIL_FAST, &["LLVM ERROR: out of memory"]), OUT_OF_COMMIT);
     }
 
-    #[cfg(windows)]
     #[test]
     fn graphics_memory_failures_are_not_reported_as_a_lost_device() {
         // The program ends with 0x887A0005 on every failure of the card, whatever the cause.
@@ -1882,7 +1805,6 @@ mod tests {
         assert!(message.contains("DXGI_ERROR_DEVICE_HUNG"), "{message}");
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_failed_allocation_gets_the_memory_message() {
         let message = reported(0xC000_0409, &["memory allocation of 268435456 bytes failed"]);
@@ -1891,7 +1813,6 @@ mod tests {
         assert!(!message.contains("pagefile"), "{message}");
     }
 
-    #[cfg(windows)]
     #[test]
     fn failed_starts_show_the_last_error_line() {
         let message = reported(1, &[
@@ -1911,7 +1832,6 @@ mod tests {
 
     /// A stand-in for the game: a program with a window (outside the screen). Asked to close, it
     /// saves for a second and ends; with a file `hangs` it does nothing.
-    #[cfg(windows)]
     #[test]
     #[ignore = "started by the tests that stop a game"]
     fn game_with_a_window() {
@@ -1941,10 +1861,8 @@ mod tests {
     }
 
     /// A runner whose game is [`game_with_a_window`]; the game ends with it.
-    #[cfg(windows)]
     struct Game(Runner);
 
-    #[cfg(windows)]
     impl Game {
         fn start(dir: &Path) -> Self {
             let child = command(std::env::current_exe().unwrap())
@@ -1978,7 +1896,6 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
     impl Drop for Game {
         fn drop(&mut self) {
             let _ = self.0.active.lock().unwrap().child.as_mut().unwrap().kill();
@@ -1986,7 +1903,6 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
     #[test]
     fn stop_lets_the_game_save_and_does_not_wait_for_it() {
         let temp = tempfile::tempdir().unwrap();
@@ -1999,7 +1915,6 @@ mod tests {
         assert!(status.success() && temp.path().join("saved").exists(), "{status}");
     }
 
-    #[cfg(windows)]
     #[test]
     fn stop_ends_a_game_that_does_not_close() {
         let temp = tempfile::tempdir().unwrap();
@@ -2010,7 +1925,6 @@ mod tests {
         assert!(!game.end(Duration::from_secs(10)).expect("the game was not ended").success());
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_closed_window_leaves_only_a_running_game_alone() {
         let idle = Runner::default();
@@ -2030,7 +1944,6 @@ mod tests {
     /// A stand-in for a game that restarts itself: its first run starts the second and ends. The
     /// second prints when the launcher has long seen the first one end, then ends with code 5, or
     /// runs on with a file `stays`.
-    #[cfg(windows)]
     #[test]
     #[ignore = "started by the tests that follow a restart"]
     fn game_that_restarts_itself() {
@@ -2051,7 +1964,6 @@ mod tests {
     }
 
     /// Runs [`game_that_restarts_itself`] as the launcher does: how it ended, and what was logged.
-    #[cfg(windows)]
     fn play_and_restart(runner: &Runner, dir: &Path) -> (RunReport, String) {
         let log = dir.join("launcher.log");
         let mut output = Output {
@@ -2075,7 +1987,6 @@ mod tests {
         (report, fs::read_to_string(log).unwrap())
     }
 
-    #[cfg(windows)]
     #[test]
     fn the_restart_line_names_the_new_process() {
         let line = "2026-01-02T03:04:05Z  INFO larp_hle::modules::lifecycle: relaunch: started pid=4711 args=[\"run\", \"pid=1\"]";
@@ -2089,7 +2000,6 @@ mod tests {
         assert!(open(std::process::id(), &own.with_file_name("other.exe")).is_none());
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_run_goes_on_when_the_game_restarts_itself() {
         let temp = tempfile::tempdir().unwrap();
@@ -2098,7 +2008,6 @@ mod tests {
         assert_eq!(report.exit.code(), Some(5));
     }
 
-    #[cfg(windows)]
     #[test]
     fn stop_reaches_a_game_that_restarted_itself() {
         let temp = tempfile::tempdir().unwrap();
@@ -2412,7 +2321,7 @@ mod tests {
     fn every_key_prepare_command_sets_is_managed() {
         let literals = prepare_command_literal_keys();
         // (a sanity check that the scan found the body: these are set on every launch)
-        for key in ["LARP_LOG", "LARP_GAME_DIR", "LARP_RT", "LARP_NO_TEARING", "LARP_XESS_FG", "LARP_XESS_PATH"] {
+        for key in ["LARP_LOG", "LARP_GAME_DIR", "LARP_RT", "LARP_NO_TEARING", "LARP_DLSS_PATH"] {
             assert!(literals.iter().any(|k| k == key), "{key} not found in prepare_command");
         }
         for key in &literals {

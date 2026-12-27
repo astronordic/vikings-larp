@@ -632,8 +632,8 @@ pub(crate) fn opt_profile_of(h: u64) -> OptProfile {
     }
     // The static tables were measured on NVIDIA Ada/Blackwell Wave32 (4080/5080 RTX 50 DXIL
     // timings). Their remat/hoist choices trade register pressure for the 32-lane occupancy
-    // cliff, which AMD RDNA (Wave64 by default) and Intel Arc (Wave8/16) never hit, so they
-    // fall back to the per-module heuristics there. An env profile above still applies anywhere.
+    // cliff, so lowering for another wave size, or offline with no card known, falls back to
+    // the per-module heuristics. An env profile above still applies anywhere.
     if !tuned_host() {
         return OptProfile::Auto;
     }
@@ -849,8 +849,6 @@ pub(super) struct Lowering {
     pub bounded_scalar_reads: bool,
     /// [`LOCAL_WAVE_BODY`]: byte-offset range `[from, to)` kept wave-local on Wave32 hosts.
     pub local_wave_body: Option<(usize, usize)>,
-    /// Table view containing a scalar unsigned UAV: user-data index and table dword.
-    pub uint_buffer: Option<(u8, u32)>,
     /// [`SORT_RAY_TILES`]: LDS accesses at addresses made of the group's id stay inside the
     /// title's dwords (`lower::group_derived`).
     pub lds_title_bounds: bool,
@@ -893,62 +891,8 @@ pub(super) fn lowering_of(h: u64) -> Lowering {
             .iter()
             .find(|e| e.0 == h && local_wave_body())
             .map(|e| (e.1, e.2)),
-        uint_buffer: classifier_flags(h, classifier_uint()),
         lds_title_bounds: SORT_RAY_TILES.contains(&h),
         own_walks: OWN_WALKS.contains(&h) && own_light_walks(),
-    }
-}
-
-/// Whether the classifiers use R32_UINT for packed tile flags. Adapted from
-/// VGLALALA/vodka-rdna 6b35050 and iceboerg00/larp-amd 526e909. This loses
-/// tiled shadows on RTX 5060, so only AMD uses it by default.
-pub fn classifier_uint() -> bool {
-    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
-    let asked = ASKED.get_or_init(|| {
-        super::lighting_override(std::env::var("LARP_CLASSIFIER_UINT").ok().as_deref())
-    });
-    asked.unwrap_or_else(super::host_is_amd)
-}
-
-/// The tile classifiers whose packed tile flags (table 0 +0x780, user data 4, dword 480) go
-/// through R32_UINT views under [`classifier_uint`]: the RT shadow-tile classifier
-/// (9991e29feaa26e3e) and the four tiled shadow classifiers larp-more-better v0.6.3
-/// (GPL-3.0-or-later) reads them that way for: CS_CalcRasterClassificationListCounts
-/// (eae3498e6553afa8), CS_CalcRTClassificationListCounts (67353810417f6c19),
-/// CS_WriteRasterClassificationResults (b8f3f7979d6bbc50) and its RT sibling
-/// (4e9b58cc637d9272). (Programs with a replacement shader, eae3... and b8f3..., read the flags
-/// as that shader does; the entry holds for their native translation.)
-const CLASSIFIER_FLAGS: [u64; 5] = [
-    0x9991e29feaa26e3e,
-    0x67353810417f6c19,
-    0x4e9b58cc637d9272,
-    0xeae3498e6553afa8,
-    0xb8f3f7979d6bbc50,
-];
-
-fn classifier_flags(hash: u64, enabled: bool) -> Option<(u8, u32)> {
-    (enabled && CLASSIFIER_FLAGS.contains(&hash)).then_some((4, 480))
-}
-
-#[test]
-fn amd_lighting_only_types_the_five_classifier_flag_buffers() {
-    for amd in [false, true] {
-        for (value, enabled) in [
-            (None, amd),
-            (Some("invalid"), amd),
-            (Some("0"), false),
-            (Some(" off "), false),
-            (Some("FALSE"), false),
-            (Some("1"), true),
-            (Some(" On "), true),
-        ] {
-            let uint = super::lighting_override(value).unwrap_or(amd);
-            for hash in CLASSIFIER_FLAGS {
-                assert_eq!(classifier_flags(hash, uint), enabled.then_some((4, 480)));
-            }
-            assert_eq!(classifier_flags(0x9991e29feaa26e3f, uint), None);
-            assert_eq!(classifier_flags(0x6d7fe7745ab9c6d8, uint), None);
-        }
     }
 }
 
@@ -970,7 +914,6 @@ thread_local! {
             exchanged_adds: false,
             bounded_scalar_reads: false,
             local_wave_body: None,
-            uint_buffer: None,
             lds_title_bounds: false,
             own_walks: false,
         }) };
@@ -1581,7 +1524,7 @@ fn rules_for_tune(c: &Container, h: u64, tune: Option<tune_table::ShaderTuneVec>
     if l != Lowering::default() {
         let Lowering {
             alike, halves, batch, counted, chosen_samplers, own_barriers, ordered_views, exchanged_adds,
-            bounded_scalar_reads, local_wave_body, uint_buffer, rounded_points, submerged_volume_columns,
+            bounded_scalar_reads, local_wave_body, rounded_points, submerged_volume_columns,
             lds_title_bounds, cube_array_sample, decal_guarded_reciprocals, own_walks,
         } = l;
         f.u64(4);
@@ -1597,11 +1540,6 @@ fn rules_for_tune(c: &Container, h: u64, tune: Option<tune_table::ShaderTuneVec>
         }
         f.bool(ordered_views);
         f.bool(exchanged_adds);
-        if let Some((user_data, dword)) = uint_buffer {
-            f.u64(8);
-            f.u64(u64::from(user_data));
-            f.u32(dword);
-        }
         // Only when on, so that the digest of every program the list does not name stays
         // as it was.
         if rounded_points {
@@ -2080,7 +2018,7 @@ mod loops_open_tests {
 
     #[test]
     fn tables_name_each_program_once() {
-        let tables: [(&str, Vec<u64>); 25] = [
+        let tables: [(&str, Vec<u64>); 24] = [
             ("CUBE_ARRAYS", CUBE_ARRAYS.iter().map(|e| e.0).collect()),
             ("DECAL_GUARDED_RECIPROCALS", DECAL_GUARDED_RECIPROCALS.iter().map(|e| e.0).collect()),
             ("TILED_SHADOW_PAIRS", TILED_SHADOW_PAIRS.to_vec()),
@@ -2088,7 +2026,6 @@ mod loops_open_tests {
             ("RT_OPAQUE", RT_OPAQUE.to_vec()),
             ("IDLE_RAW_LOADS", IDLE_RAW_LOADS.to_vec()),
             ("SNAPSHOT_LANE_READS", SNAPSHOT_LANE_READS.to_vec()),
-            ("CLASSIFIER_FLAGS", CLASSIFIER_FLAGS.to_vec()),
             ("TABLE", TABLE.iter().map(|e| e.0).collect()),
             ("WHOLE", WHOLE.iter().map(|e| e.0).collect()),
             ("PROFILES", PROFILES.iter().map(|e| e.0).collect()),
@@ -2454,15 +2391,6 @@ mod shadow_classifier_tests {
     }
 
     #[test]
-    fn shadow_classifiers_read_tile_flags_through_u32_views_when_asked() {
-        for c in &CLASSIFIERS {
-            assert_eq!(classifier_flags(c.hash, true), Some((4, 480)), "{:016x}", c.hash);
-            assert_eq!(classifier_flags(c.hash, false), None, "{:016x}", c.hash);
-        }
-        assert_eq!(classifier_flags(0x6d7fe7745ab9c6d8, true), None);
-    }
-
-    #[test]
     fn the_classifier_patches_keep_to_their_programs_and_do_not_overlap() {
         for c in &CLASSIFIERS {
             let rules: Vec<&Code> = CODE.iter().filter(|r| r.len == c.len && r.fnv == c.fnv).collect();
@@ -2728,8 +2656,8 @@ mod tuned_host_tests {
     fn tables_apply_only_on_nvidia_wave32() {
         assert!(tuned_host_from(true, true));
         assert!(!tuned_host_from(true, false), "NVIDIA lowered for Wave64 (lane pairs)");
-        assert!(!tuned_host_from(false, true), "Intel Arc / RDNA forced to Wave32");
-        assert!(!tuned_host_from(false, false), "AMD RDNA Wave64");
+        assert!(!tuned_host_from(false, true), "Wave32 with no NVIDIA card known");
+        assert!(!tuned_host_from(false, false), "no card known");
     }
 
     #[test]

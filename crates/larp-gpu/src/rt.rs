@@ -66,8 +66,7 @@
 //! The title's compacted-size asks are answered from the host structure's own post-build
 //! information (emitted into a layer buffer at the build, copied into the title's destination
 //! on the same list, which the layer puts back into title memory after the submission), and a
-//! compaction copy compacts the host structure to the size in that layer buffer. On NVIDIA
-//! under Wine, updatable structures report their full size and are cloned instead. Without host
+//! compaction copy compacts the host structure to the size in that layer buffer. Without host
 //! ray tracing ([`ready`]: no hooks, or a device below tier 1.1) the calls make nothing, the
 //! prebuild is the console library's own and the title's memory functions run as they were
 //! ([`crate::bvh`]).
@@ -1070,11 +1069,9 @@ const C_SCRATCH_UNALIGNED: usize = 51;
 /// build's ([`Structure::resized`]).
 #[cfg(feature = "diagnostics")]
 const C_UPDATE_RESIZED: usize = 52;
-/// Compaction requests made as full-size clones for NVIDIA under Wine.
-const C_COMPACT_WHOLE: usize = 53;
 /// Refusals of a build by [`Refusal`], from here; then prebuilds answered 0, by [`Refusal`],
 /// from [`C_PREBUILD_ZERO`].
-const C_REFUSED: usize = 54;
+const C_REFUSED: usize = 53;
 /// Structure buffers made before streamed memory's range was reserved that meet it
 /// ([`window_opened`]; a total, not a count since the last report).
 static MET_AT_OPEN: AtomicU64 = AtomicU64::new(0);
@@ -1288,15 +1285,9 @@ impl Structure {
     }
 
     /// Why a title COMPACT of this structure became a clone (a counter of
-    /// [`C`]): it was never flagged, is kept whole, or its size was unread.
-    fn clone_reason(&self, keep_whole: bool) -> usize {
-        if !self.compactable {
-            C_COMPACT_UNFLAGGED
-        } else if keep_whole {
-            C_COMPACT_WHOLE
-        } else {
-            C_COMPACT_UNREAD
-        }
+    /// [`C`]): it was never flagged, or its size was unread.
+    fn clone_reason(&self) -> usize {
+        if self.compactable { C_COMPACT_UNREAD } else { C_COMPACT_UNFLAGGED }
     }
 
     /// #3295: a title COMPACT whose size was unread (a producer still pending or replayable,
@@ -1511,56 +1502,20 @@ struct CopyPlan {
     keep_query: bool,
 }
 
-/// Adapted from @lysergia25's larpcity/larp #6204 and @dekrom's #4021.
-/// On NVIDIA under vkd3d-proton, refitting a compacted structure can fault
-/// the GPU (Xid 13/109). The size answer and the copy must agree.
+/// How the host's structures are built, decided once from its card.
 #[derive(Clone, Copy)]
 struct RtHost {
-    wine: bool,
-    nvidia: bool,
-    /// Immutable prebuilt BLAS copies default to native NVIDIA before Blackwell.
+    /// Immutable prebuilt BLAS copies default to cards before Blackwell.
     compact_prebuilt_rt: bool,
 }
 
 impl RtHost {
     fn detect(host: &crate::host::Host) -> Self {
-        let wine = crate::host::on_wine();
-        let nvidia = larp_shader::emit::host_nvidia();
-        let adapter = host.nr_adapter();
-        let name = adapter.as_ref().map(|d| String::from_utf16_lossy(&d.Description)).unwrap_or_default();
+        let name = host.nr_adapter().map(|d| String::from_utf16_lossy(&d.Description)).unwrap_or_default();
         let setting = std::env::var("LARP_RT_COMPACT_PREBUILT").ok();
-        let compact_prebuilt_rt = vendor::compact_prebuilt_for(
-            nvidia, wine, name.trim_end_matches('\0'), setting.as_deref(),
-        );
-        if compact_prebuilt_rt && adapter.is_some_and(|d| d.VendorId == 0x1002 && matches!(d.DeviceId, 0x7550 | 0x7590)) {
-            tracing::warn!("LARP_RT_COMPACT_PREBUILT=1 can cause device loss on RDNA 4");
-        }
+        let compact_prebuilt_rt = vendor::compact_prebuilt_for(name.trim_end_matches('\0'), setting.as_deref());
         tracing::info!(compact_prebuilt_rt, full_tlas = vendor::full_tlas_builds(), "host ray tracing: build policy");
-        Self { wine, nvidia, compact_prebuilt_rt }
-    }
-
-    fn keep_whole(self, updatable: bool) -> bool {
-        self.wine && self.nvidia && updatable
-    }
-
-    fn order_position_copies(self, copied: bool) -> bool {
-        self.wine && self.nvidia && copied
-    }
-}
-
-/// Both kinds are copied to the title, but only a GPU slot gets a post-build query.
-#[derive(Clone, Copy)]
-struct SizeSlot {
-    index: u32,
-    query: bool,
-}
-
-impl SizeSlot {
-    fn new(index: u32, keep_whole: bool, write_full_size: impl FnOnce()) -> Self {
-        if keep_whole {
-            write_full_size();
-        }
-        Self { index, query: !keep_whole }
+        Self { compact_prebuilt_rt }
     }
 }
 
@@ -1572,10 +1527,9 @@ fn copy_plan<T>(
     stable: Option<&T>,
     size: u64,
     compact_requested: bool,
-    keep_whole: bool,
     query: impl FnOnce(&T) -> Option<u64>,
 ) -> CopyPlan {
-    let compact = stable.filter(|_| compact_requested && !keep_whole).and_then(query);
+    let compact = stable.filter(|_| compact_requested).and_then(query);
     CopyPlan { compact, size: compact.unwrap_or(size), keep_query: stable.is_some() }
 }
 
@@ -2057,7 +2011,7 @@ mod generation_tests {
         v.submit(&source, false).unwrap();
         assert_eq!(access.read(&v, 2), Some(CopySource::Pinned));
         let stable = super::stable_copy(&v, Some(&access)).then_some(&source.data);
-        let plan = copy_plan(stable, 4096, true, false, |_| panic!("query can still change"));
+        let plan = copy_plan(stable, 4096, true, |_| panic!("query can still change"));
         assert_eq!(plan.compact, None);
         assert_eq!(plan.size, 4096);
         assert!(!plan.keep_query);
@@ -2068,10 +2022,10 @@ mod generation_tests {
         // Once the producer is reset the final query is safe to consume.
         access.writers.clear();
         let stable = super::stable_copy(&v, Some(&access)).then_some(&source.data);
-        let plan = copy_plan(stable, 4096, true, false, |n| Some(n.get()));
+        let plan = copy_plan(stable, 4096, true, |n| Some(n.get()));
         assert_eq!(plan.compact, Some(2048));
         assert_eq!(plan.size, 2048);
-        let clone = copy_plan(stable, 4096, false, false, |_| panic!("clone"));
+        let clone = copy_plan(stable, 4096, false, |_| panic!("clone"));
         assert!(clone.keep_query);
         assert_eq!(clone.size, 4096);
     }
@@ -3098,7 +3052,6 @@ fn upload_live_tables(table: &[u64], offsets: &[u32]) -> Option<LiveGpu> {
         }
     }
     // A different recording thread can immediately consume this WC upload.
-    #[cfg(target_arch = "x86_64")]
     unsafe { std::arch::x86_64::_mm_sfence() };
     let base_gpu = slab.gpu + slice_at;
     Some(LiveGpu {
@@ -3489,7 +3442,6 @@ fn instance_upload(list: &HostList, live: &Arc<Live>) -> Option<InstanceUpload> 
             if !keep.is_empty() {
                 // SAFETY: first dword of this recording's private slice.
                 unsafe { (data as *mut u32).write_unaligned(keep.len() as u32) };
-                #[cfg(target_arch = "x86_64")]
                 unsafe { std::arch::x86_64::_mm_sfence() };
                 C[C_LATE_ROWS].fetch_add(keep.len() as u64, Ordering::Relaxed);
             }
@@ -3579,7 +3531,6 @@ fn defer_rows(list: &HostList, live: &Arc<Live>, table: usize, offsets: usize) {
                 }
             });
             drop(guard);
-            #[cfg(target_arch = "x86_64")]
             unsafe { std::arch::x86_64::_mm_sfence() };
             C[C_LATE_ROWS].fetch_add((live.pending.len() - missed) as u64, Ordering::Relaxed);
             C[C_UNRESOLVED_ROWS].fetch_add(missed as u64, Ordering::Relaxed);
@@ -3848,32 +3799,24 @@ fn in_structure_memory(at: u64) -> bool {
     b.by_gpu.range(..=at).next_back().is_some_and(|(&gpu, block)| at - gpu < block.width)
 }
 
-/// Radeon can hang while tracing a top level that is still waiting
-/// for its first build (vodka-rdna 48c2cb4, SousaTrashBin 747eec1).
-/// Other adapters retain the existing empty-TLAS fallback by default.
+/// Whether a dispatch over a top level still waiting for its first build is
+/// dropped (`LARP_DROP_UNBUILT_RT`, default off: it traces an empty one).
 fn drop_unbuilt() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| drop_unbuilt_for(
-        larp_shader::emit::host_is_amd(),
-        std::env::var("LARP_DROP_UNBUILT_RT").ok().as_deref(),
-    ))
+    *ON.get_or_init(|| drop_unbuilt_for(std::env::var("LARP_DROP_UNBUILT_RT").ok().as_deref()))
 }
 
-fn drop_unbuilt_for(amd: bool, asked: Option<&str>) -> bool {
-    match asked.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
-        Some("1" | "on" | "true") => true,
-        Some("0" | "off" | "false") => false,
-        _ => amd,
-    }
+fn drop_unbuilt_for(asked: Option<&str>) -> bool {
+    asked.is_some_and(|v| ["1", "on", "true"].iter().any(|w| v.trim().eq_ignore_ascii_case(w)))
 }
 
 #[test]
-fn unbuilt_rt_guard_defaults_to_radeon_only() {
-    assert!(drop_unbuilt_for(true, None));
-    assert!(!drop_unbuilt_for(false, None));
-    assert!(!drop_unbuilt_for(true, Some(" OFF ")));
-    assert!(drop_unbuilt_for(false, Some("1")));
-    assert!(!drop_unbuilt_for(false, Some("invalid")));
+fn unbuilt_rt_guard_is_off_unless_asked_for() {
+    for off in [None, Some(" OFF "), Some("0"), Some("invalid")] {
+        assert!(!drop_unbuilt_for(off));
+    }
+    assert!(drop_unbuilt_for(Some("1")));
+    assert!(drop_unbuilt_for(Some(" ON ")));
 }
 
 /// A dispatch of the program `hash` dropped by [`drop_unbuilt`]'s rule: said once per program.
@@ -5160,9 +5103,7 @@ pub(crate) fn walks_bound(hash: &str) {
 ///
 /// False: the dispatch is dropped ([`drop_unbuilt`]). Its walks read node memory that no
 /// build ever writes in the console's layout (the host builds its own structures, and under
-/// `LARP_RT=off` nothing builds at all), and on AMD such a walk can run without end: the
-/// device removed 0x887A0006 in 6d7fe7745ab9c6d8 (RaytraceVBuffer_..._WithFar) right after
-/// this program was said (2026-12-12). Its effect is lost either way: what it would have
+/// `LARP_RT=off` nothing builds at all). Its effect is lost either way: what it would have
 /// traced is not there.
 pub(crate) fn walks_unbuilt(hash: &str) -> bool {
     let run = !drop_unbuilt();
@@ -5293,7 +5234,6 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
     let scratches: smallvec::SmallVec<[u64; 32]> = (0..count).map(|i| records.u64(i, 0x28).unwrap_or(0)).collect();
     let ordered_scratches = ordered_scratch_addresses(&scratches);
     let mut after = 0;
-    let amd = larp_shader::emit::host_is_amd();
     let mut jobs = Vec::with_capacity(count as usize);
     for i in 0..count {
         let Some(dest) = records.u64(i, 0).filter(|&a| a != 0) else { continue };
@@ -5309,13 +5249,12 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
             // input"), not a full build's: the title updates a compacted structure in the range
             // it allocated at the compacted size. An update with no structure to update is made
             // a full build ([`record_jobs`]) and needs a full build's.
-            // In particular a Radeon compaction-flag mismatch promotes the
-            // refit to a full build. Place an oversized BLAS in a slab now,
-            // while it is safe to consult the title's allocation table.
+            // Place an oversized BLAS in a slab now, while it is safe to
+            // consult the title's allocation table.
             let standing = if job.flags & PERFORM_UPDATE != 0 {
                 let m = map_read();
                 m.as_ref().and_then(|m| m.get(&dest)).and_then(|s| {
-                    let flags = resolved_build_flags(job.flags, Some(s.update_source()), job.top, job.geom_sig, amd);
+                    let flags = resolved_build_flags(job.flags, Some(s.update_source()), job.top, job.geom_sig);
                     (flags & PERFORM_UPDATE != 0).then_some(s.size)
                 })
             } else {
@@ -5575,7 +5514,7 @@ fn title_scratch(
     Some((Some(scratch), buffer))
 }
 
-// A Radeon refit can hang even with a matching source (#3699). Preserve
+// `LARP_RT_FULL_TLAS` turns refits of top levels into builds. Preserve
 // ALLOW_UPDATE and every other flag used to size the full build.
 fn full_build_flags(flags: u32, full_tlas: bool) -> u32 {
     if full_tlas { flags & !PERFORM_UPDATE } else { flags }
@@ -6166,8 +6105,8 @@ fn compact_prebuilt(l: &HostList, l4: &ID3D12GraphicsCommandList4) {
 
 /// In place of the DLL's `CopyRaytracingAccelerationStructure(list, dest, source, mode)`: a
 /// copy in the compacting mode (D3D12's, 1) of a source built with `ALLOW_COMPACTION` whose
-/// compacted size is final after the producer has retired compacts to that size unless
-/// [`RtHost::keep_whole`] applies. Any other copy is a clone, counted by why.
+/// compacted size is final after the producer has retired compacts to that size.
+/// Any other copy is a clone, counted by why.
 /// The copy is made at its destination, in its block, when
 /// its size fits the range the title gave it ([`placed`]).
 pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
@@ -6204,15 +6143,13 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         (from, stable_copy(versions, access.get(&source)))
     });
     let sized = snapshot.map(|(from, stable)| {
-        let keep_whole = ready.rt_host.keep_whole(from.updatable);
         let plan = copy_plan(
             stable.then_some(from.as_ref()),
             from.size,
             mode == COMPACT && from.compactable,
-            keep_whole,
             final_size,
         );
-        let reason = (mode == COMPACT && plan.compact.is_none()).then(|| from.clone_reason(keep_whole));
+        let reason = (mode == COMPACT && plan.compact.is_none()).then(|| from.clone_reason());
         if let Some(why) = reason {
             C[why].fetch_add(1, Ordering::Relaxed);
             if why == C_COMPACT_UNREAD && !stable {
@@ -6796,27 +6733,21 @@ fn traversal_flags(top: bool, flags: u32) -> u32 {
 
 /// Adapted from iceboerg00/larp-amd 5414ec2 via VGLALALA/vodka-rdna 6b35050
 /// and VGLALALA's VODKA #1160.
-/// DXR forbids adding compaction to a source built without it. Dropping
-/// it on Radeon can lose compacted copies, so rebuild on either mismatch
-/// with the flags already sized in `size_job`.
 fn resolved_build_flags(
     flags: u32,
     existing: Option<(bool, bool, u32, u64)>,
     top: bool,
     geom_sig: u64,
-    amd: bool,
 ) -> u32 {
     if flags & PERFORM_UPDATE == 0 {
         return flags;
     }
-    if !existing.is_some_and(|s| {
-        update_compatible(s, top, flags, geom_sig) && (!amd || (s.2 ^ flags) & ALLOW_COMPACTION == 0)
-    }) {
+    if !existing.is_some_and(|s| update_compatible(s, top, flags, geom_sig)) {
         return flags & !PERFORM_UPDATE;
     }
-    // Preserve the old policy elsewhere. NVIDIA can hang (Xid 109 /
-    // CardWait) on the flag or its compacted-size query during an update.
-    if amd { flags } else { flags & !ALLOW_COMPACTION }
+    // NVIDIA can hang (Xid 109 / CardWait) on the flag or its
+    // compacted-size query during an update.
+    flags & !ALLOW_COMPACTION
 }
 
 /// An update inherits eligibility for a later COMPACT copy (#66), even if
@@ -6842,38 +6773,9 @@ fn compaction_buffer<T>(
 #[cfg(test)]
 mod compaction_tests {
     use super::{
-        ALLOW_COMPACTION, PERFORM_UPDATE, build_write_size, compactable_after_build, compaction_buffer, host_inputs,
+        ALLOW_COMPACTION, PERFORM_UPDATE, build_write_size, compactable_after_build, compaction_buffer,
         needs_blas_slab, resolved_build_flags,
     };
-
-    #[test]
-    fn only_updatable_structures_on_nvidia_wine_refuse_a_stable_compaction() {
-        use super::{RtHost, SizeSlot, Versions, copy_plan};
-        let mut versions = Versions::<u64>::new();
-        let source = versions.record(256);
-        versions.submit(&source, false).unwrap();
-        for (wine, nvidia, updatable, whole) in [
-            (true, true, true, true),
-            (true, true, false, false),
-            (false, true, true, false),
-            (true, false, true, false),
-            (false, false, true, false),
-        ] {
-            let host = RtHost { wine, nvidia, compact_prebuilt_rt: false };
-            let keep_whole = host.keep_whole(updatable);
-            let mut reported = 0;
-            let slot = SizeSlot::new(3, keep_whole, || reported = 4096);
-            assert_eq!(slot.index, 3);
-            assert_eq!(slot.query, !whole);
-            assert_eq!(reported, if whole { 4096 } else { 0 });
-            let plan = copy_plan(Some(&source.data), 4096, true, keep_whole, |n| {
-                assert!(!whole, "a full-size clone must not sample a compacted size");
-                Some(*n)
-            });
-            assert_eq!(plan.compact, if whole { None } else { Some(256) });
-            assert_eq!(plan.size, if whole { 4096 } else { 256 });
-        }
-    }
 
     #[test]
     fn full_tlas_keeps_build_flags_and_uses_private_scratch_only_for_short_aligned_ranges() {
@@ -6889,15 +6791,6 @@ mod compaction_tests {
         assert!(!private_scratch(true, 0x1000, 1024, 1024));
         assert!(!private_scratch(true, 0, 512, 1024));
         assert!(!private_scratch(true, 0x1001, 512, 1024));
-    }
-
-    #[test]
-    fn only_nvidia_wine_orders_position_copies_before_builds() {
-        for (wine, nvidia) in [(true, true), (true, false), (false, true), (false, false)] {
-            let host = super::RtHost { wine, nvidia, compact_prebuilt_rt: false };
-            assert!(!host.order_position_copies(false));
-            assert_eq!(host.order_position_copies(true), wine && nvidia);
-        }
     }
 
     #[test]
@@ -6932,19 +6825,19 @@ mod compaction_tests {
         let (compact, full) = (39_168, 62_848);
         let flags = 0x05 | ALLOW_COMPACTION;
         for top in [false, true] {
-            let resolve = |source, amd| resolved_build_flags(flags | PERFORM_UPDATE, source, top, 123, amd);
+            let resolve = |source| resolved_build_flags(flags | PERFORM_UPDATE, source, top, 123);
             let matching = Some((top, true, flags, 123));
             let mismatch = Some((top, true, flags & !ALLOW_COMPACTION, 123));
-            // A matching update still fits the compacted range. NVIDIA's
-            // existing compaction workaround also keeps the refit in place.
-            for refit in [resolve(matching, true), resolve(mismatch, false)] {
+            // A matching update still fits the compacted range. The
+            // compaction workaround also keeps the refit in place.
+            for refit in [resolve(matching), resolve(mismatch)] {
                 assert_eq!(build_write_size(refit, full, Some(compact), compact), Some(compact));
                 assert_eq!(build_write_size(refit, full, Some(compact + 1), compact), None);
                 assert_eq!(build_write_size(refit, full, None, compact), None);
             }
             // An incompatible or lost source forces a full build. Only a
             // BLAS can move to a slab, and only before placement is fixed.
-            for rebuild in [resolve(mismatch, true), resolve(None, true)] {
+            for rebuild in [resolve(Some((top, false, flags, 123))), resolve(None)] {
                 let size = build_write_size(rebuild, full, Some(compact), full).unwrap();
                 assert_eq!(size, full);
                 assert_eq!(needs_blas_slab(top, compact, size), !top);
@@ -6955,43 +6848,34 @@ mod compaction_tests {
     }
 
     #[test]
-    fn amd_refits_keep_matching_compaction_flags_for_both_levels() {
+    fn refits_drop_the_compaction_flag_at_both_levels() {
         for top in [false, true] {
             let source = (top, true, 0x05 | ALLOW_COMPACTION, 123);
             let flags = source.2 | PERFORM_UPDATE;
-            let resolve = |amd| resolved_build_flags(flags, Some(source), top, 123, amd);
-            assert_eq!(resolve(true), flags);
-            assert_eq!(resolve(false), flags & !ALLOW_COMPACTION);
-            let sized = host_inputs(top, source.2, 0, &[], 0);
-            let refit = host_inputs(top, resolve(true), 0, &[], 0);
-            assert_eq!(refit.Flags.0 as u32, sized.Flags.0 as u32 | PERFORM_UPDATE);
-            // Only the AMD update queries a fresh size. A promoted build
-            // can share its allocation in the same batch.
+            let refit = resolved_build_flags(flags, Some(source), top, 123);
+            assert_eq!(refit, flags & !ALLOW_COMPACTION);
+            // Only a build queries a fresh size.
             let post = std::cell::OnceCell::new();
-            assert_eq!(compaction_buffer(&post, resolve(false), || panic!()), None);
+            assert_eq!(compaction_buffer(&post, refit, || panic!()), None);
             assert!(post.get().is_none());
-            assert_eq!(compaction_buffer(&post, resolve(true), || Some(42)), Some(&42));
-            assert_eq!(compaction_buffer(&post, source.2, || panic!()), Some(&42));
+            assert_eq!(compaction_buffer(&post, source.2, || Some(42)), Some(&42));
         }
     }
 
     #[test]
-    fn amd_rebuilds_with_the_sized_flags_when_refits_are_incompatible() {
+    fn incompatible_refits_rebuild_with_the_sized_flags() {
         for top in [false, true] {
             for flags in [0x05, 0x05 | ALLOW_COMPACTION] {
                 let request = flags | PERFORM_UPDATE;
-                let source = (top, true, flags, 123);
-                assert_eq!(resolved_build_flags(request, Some(source), top, 123, true), request);
                 for incompatible in [
                     None,
-                    Some((top, true, flags ^ ALLOW_COMPACTION, 123)),
                     Some((top, false, flags, 123)),
                     Some((!top, true, flags, 123)),
                     Some((top, true, flags, 124)),
                 ] {
-                    assert_eq!(resolved_build_flags(request, incompatible, top, 123, true), flags);
+                    assert_eq!(resolved_build_flags(request, incompatible, top, 123), flags);
                 }
-                assert_eq!(resolved_build_flags(flags, None, top, 123, true), flags);
+                assert_eq!(resolved_build_flags(flags, None, top, 123), flags);
             }
         }
     }
@@ -7019,12 +6903,12 @@ mod compaction_tests {
     fn in_place_update_preserves_prior_compactability() {
         // A full build with ALLOW_COMPACTION is compactable.
         assert!(compactable_after_build(ALLOW_COMPACTION, false, false));
-        // On NVIDIA an in-place update's D3D12 flags have ALLOW_COMPACTION stripped, but the structure
+        // An in-place update's D3D12 flags have ALLOW_COMPACTION stripped, but the structure
         // stays as compactable as the full build it stands on (#66: C_COMPACT_UNFLAGGED).
         assert!(compactable_after_build(0, true, true));
         // An update of a structure that was never compactable stays not compactable.
         assert!(!compactable_after_build(0, true, false));
-        // On AMD even an already compacted copy retains the original flag.
+        // An already compacted copy retains the original flag.
         assert!(!compactable_after_build(ALLOW_COMPACTION, true, false));
         assert!(compactable_after_build(ALLOW_COMPACTION, true, true));
         // A fresh full build without the flag is not compactable, whatever stood there before.
@@ -7482,7 +7366,6 @@ struct AcceptedBuild<'p> {
     title_scratch: Option<u64>,
     need: u64,
     post: Option<&'p Arc<PostBuild>>,
-    keep_whole: bool,
     updating: bool,
     /// A top level built for refits (`LARP_RT_TL_REFIT`): its updates since
     /// its last full build and its instances' active set ([`instance_activity`],
@@ -7504,7 +7387,7 @@ struct PublishedInto<'a> {
     build_resources: Option<&'a mut Vec<ID3D12Resource>>,
     slots: &'a mut u32,
     recording: &'a mut Recordings,
-    descs: &'a mut Vec<(D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC, usize, Option<SizeSlot>)>,
+    descs: &'a mut Vec<(D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC, usize, Option<u32>)>,
     #[cfg(feature = "diagnostics")]
     published: &'a mut Vec<(usize, bool)>,
 }
@@ -7617,14 +7500,7 @@ fn publish_builds(accepted: &mut Vec<AcceptedBuild<'_>>, into: &mut PublishedInt
                 *into.slots += 1;
                 (p.clone(), *into.slots - 1)
             });
-            let size = b.structure.size;
-            let at = slot.as_ref().map(|(p, index)| {
-                SizeSlot::new(*index, b.keep_whole, || {
-                    // SAFETY: a unique qword in the mapped buffer, before publication
-                    // under the map lock. SizeSlot excludes it from GPU queries.
-                    unsafe { std::ptr::write_volatile(p.data.cast::<u64>().add(*index as usize), size) };
-                })
-            });
+            let at = slot.as_ref().map(|(_, index)| *index);
             // (an update keeps the full build's qword of the structure it updates, and its own
             // is its newest update's, [`Structure::compacted_size`])
             // (the source is the generation this list sees, [`current_for_list`])
@@ -7891,7 +7767,6 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     // An incompatible refit can revert to a full build, so count the original
     // flags for capacity but allocate only after resolving the effective flags.
     let max_slots = jobs.iter().filter(|j| j.flags & ALLOW_COMPACTION != 0).count() as u64;
-    let amd = larp_shader::emit::host_is_amd();
     let post = std::cell::OnceCell::new();
     let mut slots = 0u32;
     let mut recording = Recordings::default();
@@ -8010,7 +7885,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 }
                 _ => (job.flags, None),
             };
-            let mut flags = resolved_build_flags(job_flags, source, job.top, geom_sig, amd);
+            let mut flags = resolved_build_flags(job_flags, source, job.top, geom_sig);
             if !job.reuse_slab && matches!(job.placement, Placement::Slab) {
                 // A later, updatable allocation can reuse this name before
                 // the old copy list resets. A fresh lease requires a full
@@ -8071,15 +7946,10 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             let info = job.info;
             // Keep the driver allocation outside the structure map's write lock.
             let updatable = flags & ALLOW_UPDATE != 0;
-            let keep_whole = ready.rt_host.keep_whole(updatable);
-            // A refit can lose ALLOW_COMPACTION in resolved_build_flags. If
-            // the title asks for its size, answer on the CPU without restoring
-            // the flag on the GPU or allocating a query for every refit.
-            let post_flags = if keep_whole && !job.posts.is_empty() { job.flags } else { flags };
             let post_for_job = if updating && !was_compactable {
                 None
             } else {
-                compaction_buffer(&post, post_flags, || post_build(max_slots))
+                compaction_buffer(&post, flags, || post_build(max_slots))
             };
             // Reuse a slab lease for a matching level if the build fits.
             // Refits stay in place and use the standing structure's size.
@@ -8157,7 +8027,6 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 title_scratch,
                 need,
                 post: post_for_job,
-                keep_whole,
                 updating,
                 tl_refit,
                 counter,
@@ -8400,12 +8269,6 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         passes = true;
     }
     l.flush_pending_barriers();
-    if ready.rt_host.order_position_copies(!writes.is_empty()) {
-        // NVIDIA/vkd3d-proton can hang if builds overlap position dispatches
-        // (#6204). This is separate from the inter-build scratch barriers.
-        // SAFETY: an open list, after the position copies and before any build.
-        unsafe { l4.ResourceBarrier(&[uav_barrier()]) };
-    }
     crate::cardzones::own(l, "layer: ray-tracing structure builds");
     // Whether `post` leaves the builds in copy source ([`give_sizes`]).
     let post_ready;
@@ -8454,7 +8317,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     BuildScratch::TitleAddress(_) => job.scratch_buffer.as_ref(),
                     BuildScratch::LayerOffset(_) => scratch,
                 };
-                let query = slot.is_some_and(|s| s.query).then(|| post.as_ref().map(|p| &p.resource));
+                let query = slot.is_some().then(|| post.as_ref().map(|p| &p.resource));
                 [dest, scratch].into_iter().chain(query)
             });
             let pool = (include_pool && !writes.is_empty()).then_some(Some(&ready.copies._pool));
@@ -8488,8 +8351,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 }
                 segment_start = i;
             }
-            let info = slot.filter(|s| s.query).map(|s| D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC {
-                DestBuffer: post_gpu + 8 * u64::from(s.index),
+            let info = slot.map(|slot| D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC {
+                DestBuffer: post_gpu + 8 * u64::from(slot),
                 InfoType: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE,
             });
             l4.BuildRaytracingAccelerationStructure(&desc, info.as_ref().map(std::slice::from_ref));
@@ -9920,7 +9783,7 @@ fn give_sizes(
     post: Option<&Arc<PostBuild>>,
     mut ready: bool,
     jobs: &[Job],
-    descs: &[(D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC, usize, Option<SizeSlot>)],
+    descs: &[(D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC, usize, Option<u32>)],
 ) {
     if let Some(post) = post {
         l.keep(&post.resource);
@@ -9950,7 +9813,7 @@ fn give_sizes(
             // the slot remembers its answer for the title's own copy of it into the entry's
             // readback buffer ([`size_copied`]), which is what its CPU reads.
             if crate::regions::owned(dest as usize, 8) {
-                let from = post.data as usize + 8 * slot.index as usize;
+                let from = post.data as usize + 8 * *slot as usize;
                 l.defer_write(dest as *mut u8, crate::queue::Written::Mapped(from), 8);
                 SLOTS.insert(dest, PostAnswer::Mapped(post.clone(), from));
                 continue;
@@ -9978,7 +9841,7 @@ fn give_sizes(
             }
             // SAFETY: an open list; both buffers live while the list holds them (the copy is
             // kept by its refresh).
-            let offset = 8 * u64::from(slot.index);
+            let offset = 8 * u64::from(*slot);
             unsafe { l.list.CopyBufferRegion(&copy.buffer, copy.offset(dest), &post.resource, offset, 8) };
             C[C_POST_GIVEN].fetch_add(1, Ordering::Relaxed);
             copied.push(&copy.buffer);
@@ -11885,7 +11748,7 @@ pub(crate) fn report(frames: f64) {
             "  host ray tracing, the title's calls per frame: builds {:.2}, rehydrates {:.2}, copies {:.2}; \
              compaction copies {:.2} \
              ({:.2} MB compacted to {:.2} MB over these frames), compaction copies made as clones: source without \
-             ALLOW_COMPACTION {:.2}, kept whole {:.2}, its compacted size not read back yet {:.2}; updates of a structure whose update \
+             ALLOW_COMPACTION {:.2}, its compacted size not read back yet {:.2}; updates of a structure whose update \
              before left another compacted size than its build's {:.2} (taken to be 0); copies of another mode {:.2}; the \
              title's asks for a compacted size {:.2}, given (copied into its readback) {:.2}, not given: structure \
              without ALLOW_COMPACTION {:.2}, no post-build buffer {:.2}, destination with no copy the title reads \
@@ -11898,7 +11761,6 @@ pub(crate) fn report(frames: f64) {
             mb(C_COMPACTED_FROM),
             mb(C_COMPACTED_TO),
             per(C_COMPACT_UNFLAGGED),
-            per(C_COMPACT_WHOLE),
             per(C_COMPACT_UNREAD),
             per(C_UPDATE_RESIZED),
             per(C_COPY_OTHER_MODE),
@@ -12229,18 +12091,18 @@ fn tl_refit_flags(top: bool, flags: u32, on: bool) -> u32 {
     if top && on { flags | ALLOW_UPDATE } else { flags }
 }
 
-/// `LARP_RT_TL_REFIT` (on by default under Wine, off on native Windows; `1`, `on`, `true` or
+/// `LARP_RT_TL_REFIT` (off by default; `1`, `on`, `true` or
 /// `yes` turns it on, `0`, `off`, `false` or `no` turns it off): the builds between full builds,
-/// `LARP_RT_TL_REFIT_EVERY` (default 8). On native Windows drivers `ALLOW_UPDATE` costs a fast
+/// `LARP_RT_TL_REFIT_EVERY` (default 8). `ALLOW_UPDATE` costs a fast
 /// build about half a millisecond per top level, and a refit from a stale instance snapshot is
-/// not safe, so refits stay opt-in there. Default adapted from larp-more-better v0.6.3
+/// not safe, so refits stay opt-in. Default adapted from larp-more-better v0.6.3
 /// (`rt.rs`, `tl_refit_every`/`refit_on_from`), GPL-3.0-or-later.
 fn tl_refit_every() -> Option<u32> {
     static EVERY: OnceLock<Option<u32>> = OnceLock::new();
     *EVERY.get_or_init(|| {
         // Synthetic refits cannot override the full-build safety policy.
         let on = !vendor::full_tlas_builds()
-            && tl_refit_on_from(std::env::var("LARP_RT_TL_REFIT").ok().as_deref(), crate::host::on_wine());
+            && tl_refit_on_from(std::env::var("LARP_RT_TL_REFIT").ok().as_deref());
         let every = tl_refit_every_from(std::env::var("LARP_RT_TL_REFIT_EVERY").ok().as_deref());
         tracing::info!(
             on,
@@ -12251,13 +12113,9 @@ fn tl_refit_every() -> Option<u32> {
     })
 }
 
-/// `LARP_RT_TL_REFIT`: an explicit on or off wins; anything else falls back to `wine`.
-fn tl_refit_on_from(value: Option<&str>, wine: bool) -> bool {
-    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-        Some("1" | "on" | "true" | "yes") => true,
-        Some("0" | "off" | "false" | "no") => false,
-        _ => wine,
-    }
+/// `LARP_RT_TL_REFIT`: only an explicit on turns it on.
+fn tl_refit_on_from(value: Option<&str>) -> bool {
+    matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("1" | "on" | "true" | "yes"))
 }
 
 fn tl_refit_every_from(value: Option<&str>) -> u32 {
@@ -13371,7 +13229,7 @@ mod prebuilt_tests {
         with_slabs(|device| {
             static RESULT: u64 = 256;
             let mut s = source(lease(device, 1024, true));
-            let unread = Some(s.clone_reason(false));
+            let unread = Some(s.clone_reason());
             assert_eq!(unread, Some(C_COMPACT_UNREAD));
             let post = s.spill_query(unread, true, |slots| {
                 assert_eq!(slots, 1);
@@ -13384,7 +13242,7 @@ mod prebuilt_tests {
             assert_eq!(Structure::qword(&(post, 0)), 256);
             assert_eq!(s.compacted_size(), Some(512));
             assert!(s.spill_query(unread, false, |_| panic!()).is_none());
-            assert!(s.spill_query(Some(s.clone_reason(true)), true, |_| panic!()).is_none());
+            assert!(s.spill_query(Some(C_COMPACT_UNFLAGGED), true, |_| panic!()).is_none());
             assert!(s.spill_query(None, true, |_| panic!()).is_none());
             assert!(s.spill_query(unread, true, |_| None).is_none());
             s.top = true;
@@ -13393,7 +13251,7 @@ mod prebuilt_tests {
             s.updatable = true;
             assert!(s.spill_query(unread, true, |_| panic!()).is_none());
             s.compactable = false;
-            assert_eq!(s.clone_reason(false), C_COMPACT_UNFLAGGED);
+            assert_eq!(s.clone_reason(), C_COMPACT_UNFLAGGED);
         });
     }
 
@@ -13993,7 +13851,6 @@ mod cpu_overhaul_tests {
             title_scratch: None,
             need: 256,
             post: None,
-            keep_whole: false,
             updating: false,
             tl_refit: None,
             counter: super::C_BUILDS,
@@ -14388,7 +14245,7 @@ mod cpu_overhaul_tests {
         let mut v: Versions<u32> = Versions::new();
         let blas_l10 = v.record_on(1, false, 10);
         assert!(v.for_list(20).is_none(), "foreign unsubmitted BLAS is invisible to list 20");
-        let flags = super::resolved_build_flags(super::ALLOW_UPDATE | super::PERFORM_UPDATE, None, false, 0x1234, false);
+        let flags = super::resolved_build_flags(super::ALLOW_UPDATE | super::PERFORM_UPDATE, None, false, 0x1234);
         assert_eq!(flags & super::PERFORM_UPDATE, 0, "cross-list refit promotes safely to full build");
         // The map's newest build is still list 10's: what `still_previous` checks list 20 against.
         assert_eq!(v.latest().map(|g| g.build), Some(blas_l10.build));
@@ -14996,20 +14853,16 @@ mod tl_refit_tests {
     }
 
     #[test]
-    fn settings_default_on_only_under_wine_and_explicit_values_win() {
-        // Unset: on under Wine, off on native Windows.
-        assert!(tl_refit_on_from(None, true));
-        assert!(!tl_refit_on_from(None, false));
-        // Unrecognised values fall back to the platform default.
-        assert!(tl_refit_on_from(Some("maybe"), true));
-        assert!(!tl_refit_on_from(Some(""), false));
+    fn settings_default_off_and_an_explicit_on_wins() {
+        assert!(!tl_refit_on_from(None));
+        // Unrecognised values are the default.
+        assert!(!tl_refit_on_from(Some("maybe")));
+        assert!(!tl_refit_on_from(Some("")));
         for on in ["1", "on", " ON", "true", "yes"] {
-            assert!(tl_refit_on_from(Some(on), false), "{on}");
-            assert!(tl_refit_on_from(Some(on), true), "{on}");
+            assert!(tl_refit_on_from(Some(on)), "{on}");
         }
         for off in ["0", "off", " OFF", "false", "no"] {
-            assert!(!tl_refit_on_from(Some(off), true), "{off}");
-            assert!(!tl_refit_on_from(Some(off), false), "{off}");
+            assert!(!tl_refit_on_from(Some(off)), "{off}");
         }
         assert_eq!(tl_refit_every_from(None), 8);
         assert_eq!(tl_refit_every_from(Some("0")), 1);
@@ -15065,13 +14918,11 @@ mod tl_refit_tests {
         assert_eq!(built, 0x4 | ALLOW_UPDATE);
         let source = Some((true, true, built, 64));
         let update = built | PERFORM_UPDATE;
-        for amd in [false, true] {
-            assert_eq!(resolved_build_flags(update, source, true, 64, amd), update);
-            assert_eq!(resolved_build_flags(update, source, true, 65, amd) & PERFORM_UPDATE, 0);
-            assert_eq!(resolved_build_flags(update | 0x8, source, true, 64, amd) & PERFORM_UPDATE, 0);
-            assert_eq!(resolved_build_flags(update, Some((true, false, 0x4, 64)), true, 64, amd) & PERFORM_UPDATE, 0);
-            assert_eq!(resolved_build_flags(update, Some((false, true, built, 64)), true, 64, amd) & PERFORM_UPDATE, 0);
-        }
+        assert_eq!(resolved_build_flags(update, source, true, 64), update);
+        assert_eq!(resolved_build_flags(update, source, true, 65) & PERFORM_UPDATE, 0);
+        assert_eq!(resolved_build_flags(update | 0x8, source, true, 64) & PERFORM_UPDATE, 0);
+        assert_eq!(resolved_build_flags(update, Some((true, false, 0x4, 64)), true, 64) & PERFORM_UPDATE, 0);
+        assert_eq!(resolved_build_flags(update, Some((false, true, built, 64)), true, 64) & PERFORM_UPDATE, 0);
         assert!(update_compatible((true, true, built, 64), true, update, 64));
     }
 

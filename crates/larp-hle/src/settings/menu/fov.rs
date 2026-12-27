@@ -225,7 +225,6 @@ mod tests {
         ours(def.target, s.opts[0].written());
         assert_eq!(first_person_fov(), Some(91.0));
         show(&mut s);
-        #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
             std::fs::write(&path, text).unwrap();

@@ -7,8 +7,7 @@
 //! that a page that is not there (the runtime remapping it, a streamed
 //! texture's missing mips) makes the read fail instead of faulting. That is
 //! a system call per range: 19,592 a frame in the refresh phase of one run,
-//! 75.9 ms with their bytes, and under Wine each one also takes the lock
-//! over the process's memory map.
+//! 75.9 ms with their bytes.
 //!
 //! Bounded loads and stores are safe for known present view blocks
 //! (`crate::watch::read_only_why`) while the runtime cannot remap them
@@ -37,7 +36,6 @@
 //! expect none; one reader relies on it ([`copy_known`] of memory that
 //! may be gone). Guard pages and stack overflows are not taken.
 
-#[cfg(target_arch = "x86_64")]
 std::arch::global_asm!(
     ".section .text,\"xr\"",
     ".p2align 4",
@@ -349,7 +347,6 @@ std::arch::global_asm!(
     ".seh_endproc",
 );
 
-#[cfg(target_arch = "x86_64")]
 unsafe extern "C" {
     /// Copies `len` bytes from `src` to `dst`; 0 if done, 1 if a page
     /// faulted (part of `dst` may be written).
@@ -374,22 +371,18 @@ unsafe extern "C" {
     static larp_same_in_place_avx2_fault: u8;
 }
 
-#[cfg(target_arch = "x86_64")]
 const SMALL_COPY_BELOW: usize = 64;
 
-#[cfg(target_arch = "x86_64")]
 fn sse2_cutoff(value: Option<&str>) -> usize {
     // The AVX2 tail backs up into a previous vector. Keep at least 64
     // bytes on entry, even if the override asks for a smaller threshold.
     value.and_then(|v| v.trim().parse().ok()).unwrap_or(256).max(SMALL_COPY_BELOW)
 }
 
-#[cfg(target_arch = "x86_64")]
 fn parse_vex128(value: Option<&str>) -> bool {
     value.is_some_and(|v| ["1", "on", "true", "yes"].iter().any(|on| v.trim().eq_ignore_ascii_case(on)))
 }
 
-#[cfg(target_arch = "x86_64")]
 #[inline]
 unsafe fn read_in_place(dst: *mut u8, src: *const u8, len: usize) -> u32 {
     static AVX2: std::sync::OnceLock<Option<(usize, bool)>> = std::sync::OnceLock::new();
@@ -416,7 +409,6 @@ unsafe fn read_in_place(dst: *mut u8, src: *const u8, len: usize) -> u32 {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
 fn install() -> bool {
     use windows_sys::Win32::Foundation::{EXCEPTION_ACCESS_VIOLATION, EXCEPTION_IN_PAGE_ERROR, NTSTATUS};
     use windows_sys::Win32::System::Diagnostics::Debug::{
@@ -633,7 +625,6 @@ pub(crate) fn prefetch_range(src: *const u8, len: usize) {
     if len == 0 {
         return;
     }
-    #[cfg(target_arch = "x86_64")]
     {
         use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
         // SAFETY: `prefetcht0` is a read hint that never faults on any
@@ -658,10 +649,6 @@ pub(crate) fn prefetch_range(src: *const u8, len: usize) {
             }
         }
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        let _ = src;
-    }
 }
 
 /// Copies `len` bytes of title memory at `src` to `dst` without checking
@@ -675,7 +662,6 @@ pub(crate) fn prefetch_range(src: *const u8, len: usize) {
 /// written): the caller then reads through the kernel or gives up. `dst`
 /// is mapped writable memory of ours of `len` bytes.
 pub(crate) fn copy_known(src: *const u8, dst: *mut u8, len: usize) -> bool {
-    #[cfg(target_arch = "x86_64")]
     {
         if !install() || (src as usize).checked_add(len).is_none() {
             return false;
@@ -684,14 +670,9 @@ pub(crate) fn copy_known(src: *const u8, dst: *mut u8, len: usize) -> bool {
         // bytes; a fault reading the source goes to the failure return.
         unsafe { read_in_place(dst, src, len) == 0 }
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        let _ = (src, dst, len);
-        false
-    }
 }
 
-#[cfg(all(test, target_arch = "x86_64"))]
+#[cfg(test)]
 thread_local! {
     static PRIVATE_QUERIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -700,7 +681,6 @@ thread_local! {
 /// absence of PAGE_GUARD. Query protection on a cold miss, then reuse only
 /// the exact private RW run. Never infer protection before the query
 /// address, across a hole, or for a neighbouring allocation.
-#[cfg(target_arch = "x86_64")]
 fn private_heap_span(at: usize) -> Option<(usize, usize)> {
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEM_PRIVATE, MEMORY_BASIC_INFORMATION, PAGE_READWRITE, VirtualQuery,
@@ -726,12 +706,10 @@ fn private_heap_span(at: usize) -> Option<(usize, usize)> {
 // These private allocations cannot be replaced by physical-page views,
 // and the title has no protection-changing call. Never cache a mapped
 // view or an arbitrary window, even one that is readable right now.
-#[cfg(target_arch = "x86_64")]
 thread_local! {
     static RUNS: std::cell::Cell<[(usize, usize); 4]> = const { std::cell::Cell::new([(0, 0); 4]) };
 }
 
-#[cfg(target_arch = "x86_64")]
 #[inline]
 fn cached_limit(at: usize) -> Option<usize> {
     RUNS.with(|cache| cache.get().into_iter().find(|&(base, limit)| base <= at && at < limit).map(|r| r.1))
@@ -739,7 +717,6 @@ fn cached_limit(at: usize) -> Option<usize> {
 
 // VirtualQuery stops at allocation boundaries. Walk adjacent private runs
 // under the same mapping hold, without ever reading a partially proven span.
-#[cfg(target_arch = "x86_64")]
 fn private_graphics_heap(mut at: usize, end: usize) -> bool {
     while at < end {
         if let Some(limit) = cached_limit(at) {
@@ -772,8 +749,7 @@ fn private_graphics_heap(mut at: usize, end: usize) -> bool {
 /// ([`crate::watch::read_only_why`]) knows readable only what they made
 /// read-only themselves; memory nothing guards would go to the kernel. A
 /// view the runtime mapped and told of (`crate::titleviews::title_memory_view`) is
-/// committed (`xmem` commits a reserved section's pages before it tells;
-/// under Wine the section is committed whole) and read-write, or read-only
+/// committed (`xmem` commits a reserved section's pages before it tells) and read-write, or read-only
 /// by the guards' hand; it stays so until the runtime changes the mapping,
 /// which it does only under [`crate::watch::title_memory_remapping`] and
 /// after taking the view out of the table
@@ -830,7 +806,6 @@ fn read_with_heap(src: *const u8, dst: *mut u8, len: usize, in_heap: impl FnOnce
 /// Under `hold`, or without one under a hold of its own.
 #[inline]
 fn read_held(src: *const u8, dst: *mut u8, len: usize, hold: Option<&Hold>, in_heap: impl FnOnce(usize, usize) -> bool) -> bool {
-    #[cfg(target_arch = "x86_64")]
     {
         if !install() || (src as usize).checked_add(len).is_none() {
             step_read(how::FAULTED);
@@ -898,11 +873,6 @@ fn read_held(src: *const u8, dst: *mut u8, len: usize, hold: Option<&Hold>, in_h
         step_read(if done { taken } else { how::FAULTED });
         done
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        let _ = (src, dst, len, hold, in_heap);
-        false
-    }
 }
 
 /// Whether title memory at `src` holds just the bytes of `ours`, compared
@@ -922,7 +892,6 @@ pub(crate) fn same(src: *const u8, ours: &[u8]) -> bool {
 /// [`same`] for a source the caller knows committed; `None` where it cannot
 /// be said.
 fn same_known(src: *const u8, ours: &[u8]) -> Option<bool> {
-    #[cfg(target_arch = "x86_64")]
     {
         if ours.len() < 32 || !std::arch::is_x86_feature_detected!("avx2") || !install() {
             return None;
@@ -935,18 +904,12 @@ fn same_known(src: *const u8, ours: &[u8]) -> Option<bool> {
             _ => None,
         }
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        let _ = (src, ours);
-        None
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[cfg(target_arch = "x86_64")]
     #[test]
     fn known_copy_handles_unaligned_sources_and_tails_without_overwriting() {
         let src: [u8; 260] = std::array::from_fn(|i| i as u8);
@@ -960,7 +923,6 @@ mod tests {
         }
     }
 
-    #[cfg(target_arch = "x86_64")]
     #[test]
     fn mapped_read_respects_remapping_and_retirement() {
         // Use an aligned block of real memory so registration follows the
@@ -988,7 +950,6 @@ mod tests {
         assert_eq!(dst, [0; 128]);
     }
 
-    #[cfg(target_arch = "x86_64")]
     #[test]
     fn a_hold_serves_several_reads_and_keeps_changes_out_until_it_ends() {
         const VIEW: usize = 64 << 10;
@@ -1038,7 +999,6 @@ mod tests {
         assert!(Hold::around(usize::MAX - 8, 64).is_none());
     }
 
-    #[cfg(target_arch = "x86_64")]
     #[test]
     fn faulting_sources_return_failure_and_the_next_copy_succeeds() {
         let mut dst = [0xcc; 512];
@@ -1075,7 +1035,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, target_arch = "x86_64"))]
+#[cfg(test)]
 mod copy_tests {
     use super::*;
     const PAGE: usize = 4096;

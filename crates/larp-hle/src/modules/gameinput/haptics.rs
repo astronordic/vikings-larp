@@ -39,7 +39,6 @@
 //! nothing here is placed.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-#[cfg(windows)]
 use std::sync::Condvar;
 use std::sync::Mutex;
 
@@ -314,7 +313,6 @@ fn speaker_gain_from_text(raw: Option<&str>) -> f32 {
     decibels_to_gain(raw, 0.0)
 }
 
-#[cfg(windows)]
 fn gain_from_env(ps5_gain: bool) -> f32 {
     decibels_to_gain(
         std::env::var("LARP_HAPTICS_GAIN_DB").ok().as_deref(),
@@ -322,7 +320,6 @@ fn gain_from_env(ps5_gain: bool) -> f32 {
     )
 }
 
-#[cfg(windows)]
 fn speaker_gain_from_env() -> f32 {
     speaker_gain_from_text(std::env::var("LARP_DS_SPEAKER_GAIN_DB").ok().as_deref())
 }
@@ -673,7 +670,6 @@ fn branch_to(at: usize, target: usize) -> Option<[u8; 6]> {
 /// Starts the WASAPI player thread and enables ring capture once (at startup
 /// when a PlayStation pad is present or `LARP_DS_HAPTICS=1`, or later when a
 /// PlayStation pad connects after launch).
-#[cfg(windows)]
 fn start_player() {
     if STOPPING.load(Ordering::Acquire) || PLAYER_STARTED.swap(true, Ordering::AcqRel) {
         return;
@@ -702,19 +698,15 @@ fn start_player() {
     );
 }
 
-#[cfg(windows)]
 static WAKE_SEQ: Mutex<u64> = Mutex::new(0);
-#[cfg(windows)]
 static WAKE: Condvar = Condvar::new();
 
-#[cfg(windows)]
 fn wake_seq() -> u64 {
     *WAKE_SEQ
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-#[cfg(windows)]
 pub(super) fn wake_player() {
     let mut seq = WAKE_SEQ
         .lock()
@@ -723,7 +715,6 @@ pub(super) fn wake_player() {
     WAKE.notify_all();
 }
 
-#[cfg(windows)]
 fn wait_for_retry(since_seq: u64, timeout: std::time::Duration) {
     let guard = WAKE_SEQ
         .lock()
@@ -769,7 +760,6 @@ pub(super) fn defer_to_mod() {
     DEFERRED.store(true, Ordering::Release);
 }
 
-#[cfg(windows)]
 fn dualsense_mod_loaded() -> bool {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     DUALSENSE_MOD.iter().any(|name| {
@@ -778,7 +768,6 @@ fn dualsense_mod_loaded() -> bool {
     })
 }
 
-#[cfg(windows)]
 fn yields_to_mod() -> bool {
     DEFERRED.load(Ordering::Acquire) || dualsense_mod_loaded()
 }
@@ -877,7 +866,7 @@ fn default_gain_db(ps5_gain: bool) -> f32 {
     if ps5_gain { 0.0 } else { DEFAULT_GAIN_DB }
 }
 
-#[cfg(all(windows, test))]
+#[cfg(test)]
 fn set_haptics(on: bool) {
     ENABLED.store(on, Ordering::Release);
     if on && HOOKED.load(Ordering::Acquire) && super::playstation::present() {
@@ -892,7 +881,6 @@ fn set_haptics(on: bool) {
 /// launch so USB PadHaptics starts automatically even if the pad was asleep or
 /// unplugged at startup, and wakes an already-running player thread immediately
 /// on USB replug instead of waiting out the 3-second retry sleep.
-#[cfg(windows)]
 pub(super) fn on_playstation_connected() {
     if ENABLED.load(Ordering::Acquire) && HOOKED.load(Ordering::Acquire) && !STOPPING.load(Ordering::Acquire) {
         start_player();
@@ -902,7 +890,6 @@ pub(super) fn on_playstation_connected() {
 
 /// Stops ring capture and signals the WASAPI player thread to stop on exit.
 /// Safe and idempotent when called repeatedly or when haptics was never started.
-#[cfg(windows)]
 pub(super) fn stop() {
     STOPPING.store(true, Ordering::Release);
     ACTIVE.store(false, Ordering::Release);
@@ -913,12 +900,12 @@ pub(super) fn stop() {
     wake_player();
 }
 
-#[cfg(all(windows, test))]
+#[cfg(test)]
 pub(super) fn player_started_for_test() -> bool {
     PLAYER_STARTED.load(Ordering::Acquire)
 }
 
-#[cfg(all(windows, test))]
+#[cfg(test)]
 pub(super) fn reset_for_test() {
     STOPPING.store(false, Ordering::Release);
     ACTIVE.store(false, Ordering::Release);
@@ -926,7 +913,6 @@ pub(super) fn reset_for_test() {
     set_bt_speaker_live(false);
 }
 
-#[cfg(windows)]
 fn ps5_feel_enabled(
     mode: super::playstation::Mode,
     setting: Option<&str>,
@@ -941,7 +927,6 @@ fn ps5_feel_enabled(
 ///
 /// # Safety
 /// The image of `size` bytes at `base` stays mapped and nothing of it runs yet.
-#[cfg(windows)]
 pub(super) unsafe fn apply_asked(base: usize, size: usize) {
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc, VirtualProtect,
@@ -1069,7 +1054,6 @@ pub(super) unsafe fn apply_asked(base: usize, size: usize) {
     }
 }
 
-#[cfg(windows)]
 pub(super) unsafe fn alloc_near(base: usize) -> *mut u8 {
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc,
@@ -1095,7 +1079,6 @@ pub(super) unsafe fn alloc_near(base: usize) -> *mut u8 {
     std::ptr::null_mut()
 }
 
-#[cfg(windows)]
 pub(super) unsafe fn write_image(at: usize, bytes: &[u8]) -> bool {
     use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
     let mut old = 0;
@@ -1115,14 +1098,12 @@ pub(super) unsafe fn write_image(at: usize, bytes: &[u8]) -> bool {
     true
 }
 
-#[cfg(windows)]
 pub(super) fn absolute_jump(to: usize) -> [u8; 14] {
     let mut j = [0xff, 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     j[6..].copy_from_slice(&(to as u64).to_le_bytes());
     j
 }
 
-#[cfg(windows)]
 unsafe fn hook_pad_speaker(base: usize, size: usize) -> bool {
     let entry = |route: usize| ROUTE_TABLE + (route - ROUTE_FIRST) * 4;
     let in_image = |at: usize, len: usize| at + len <= size;
@@ -1258,7 +1239,6 @@ unsafe fn hook_pad_speaker(base: usize, size: usize) -> bool {
 }
 
 /// Plays the ring on the controller's audio endpoint.
-#[cfg(windows)]
 mod player {
     use super::{
         BACKLOG, BAND, BLUETOOTH_STREAMING, BT_BLOCK, BT_SPEAKER, BT_SPEAKER_BITRATE,
@@ -1945,7 +1925,6 @@ mod player {
 
 /// Hooks the mixer when `LARP_DS_HAPTICS` is on (default on when a PlayStation
 /// controller is detected; `0` disables), once, in the main image.
-#[cfg(windows)]
 pub(super) fn install() {
     static INSTALLED: AtomicBool = AtomicBool::new(false);
     if INSTALLED.swap(true, Ordering::AcqRel) {
@@ -2017,7 +1996,6 @@ mod tests {
         assert!((decibels_to_gain(Some("6"), default_gain_db(true)) - 10f32.powf(0.3)).abs() < 1e-6);
     }
 
-    #[cfg(windows)]
     #[test]
     fn haptics_yield_to_the_mod_once_it_is_planned() {
         assert!(!yields_to_mod());
@@ -2073,7 +2051,6 @@ mod tests {
         assert_eq!(out, [0.0; 4]);
     }
 
-    #[cfg(windows)]
     #[test]
     fn endpoint_names() {
         assert!(player::is_dualsense(
@@ -2083,7 +2060,6 @@ mod tests {
         assert!(!player::is_dualsense("Speakers (Realtek(R) Audio)"));
     }
 
-    #[cfg(windows)]
     #[test]
     fn endpoint_selection_skips_failing_and_stereo_endpoints_to_reach_usb_4ch() {
         let candidates = vec![
@@ -2114,7 +2090,6 @@ mod tests {
         assert_eq!(none, None);
     }
 
-    #[cfg(windows)]
     #[test]
     fn wake_player_interrupts_reconnect_wait_promptly() {
         use std::time::{Duration, Instant};
@@ -2133,7 +2108,6 @@ mod tests {
         waker.join().unwrap();
     }
 
-    #[cfg(windows)]
     #[test]
     fn disabling_and_reenabling_haptics_updates_mixer_capture() {
         let old = ENABLED.load(Ordering::Acquire);
@@ -2144,7 +2118,6 @@ mod tests {
         set_haptics(old);
     }
 
-    #[cfg(windows)]
     #[test]
     fn dualsense_off_disables_even_explicit_ps5_feel() {
         use super::super::playstation::Mode;
@@ -2586,7 +2559,6 @@ mod tests {
         RADIO_SLOT.store(0, Ordering::SeqCst);
     }
 
-    #[cfg(all(windows, target_arch = "x86_64"))]
     mod selector_six_runs {
         use super::super::selector_six;
         use std::sync::atomic::{AtomicU32, Ordering};
@@ -2810,7 +2782,6 @@ mod tests {
         assert!(max_err < 0.002, "max_err={max_err}");
     }
 
-    #[cfg(windows)]
     #[test]
     fn audio_transport_selection_prevents_usb_bt_split_brain() {
         use super::player::{AudioTransport, select_audio_transport};

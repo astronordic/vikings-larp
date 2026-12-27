@@ -191,7 +191,7 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_INFLATE_CACHE_MB",
     "LARP_KEEP_GRAPHICS_PIPELINES",
     "LARP_DRIVER_CACHE_TRIM",
-    "LARP_TILES_AFTER_COPIES", "LARP_COMPILER_GUARD",
+    "LARP_TILES_AFTER_COPIES",
     // Resource placement and which thread records the same command lists.
     "LARP_SHADOW_SLABS", "LARP_COPY_SLAB", "LARP_DEFER_LISTS", "LARP_ALLOCATOR_RESETS",
     "LARP_KEPT_MIPS_MB",
@@ -252,8 +252,6 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_HDR_REFRESH",
     "LARP_OVERLAY_THEME",
     "LARP_DLSS_PRESET",
-    "LARP_XESS_FG",
-    "LARP_XESS_ALLOW_TEARING",
     // Frame pacing and memory reporting do not change pipeline descriptions.
     "LARP_FRAME_RATE",
     "LARP_MEM_LOG",
@@ -311,8 +309,6 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_ALIAS_SHARE_MIN",
     // SDK discovery paths do not change the title's pipeline descriptions.
     "LARP_DLSS_PATH",
-    "LARP_FSR_PATH",
-    "LARP_XESS_PATH",
     "LARP_LATEWARP_PATH",
     // CPU scheduling, audio, streaming and promoted-stage cache knobs.
     "LARP_TWIN_FAST", "LARP_TWIN_OPT", "LARP_TWIN_SCOPED", "LARP_COPYBACK_OPT", "LARP_ASYNC_SCHED_OPT",
@@ -533,12 +529,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_UNFOCUSED_FPS",
     "LARP_ANISO_16",
     "LARP_SAMPLER_ONE_TAP",
-    "LARP_FSR_AUTO_EXPOSURE",
-    "LARP_FSR_PRE_EXPOSURE",
-    "LARP_UPSCALER_SANITIZE",
     "LARP_COPYBACK_INLINE",
     "LARP_COPYBACK_STAGED",
-    "LARP_FG_SPIN_US",
     // LMB v0.6.3: CPU locks, streaming, RT, bubbles, packfile.
     "LARP_D3D_BG_WORK",
     "LARP_IN_PLAY_WORKERS",
@@ -771,12 +763,10 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_THIN_TAKEOVER_SLOW",
     "LARP_THROTTLE_NV_COMPILER",
     "LARP_UHD_PACK",
-    "LARP_UNCAPPED_VIEWS",
     "LARP_VB_SLOT_DIRTY",
     "LARP_VIEW_IDLE_VRAM",
     "LARP_WAIT_PIPELINES",
     "LARP_WIDE_PIN",
-    "LARP_WINE_NO_SPARSE",
     // Audio, input, presentation and thread scheduling.
     "LARP_AUDIO_ASYNC",
     "LARP_AUDIO_BUFFER_MS",
@@ -807,7 +797,6 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_PATCH_CLZERO",
     "LARP_PRIORITY_BOOST",
     "LARP_REFLEX",
-    "LARP_REFLEX_WITH_XEFG",
     "LARP_RELAUNCHED_FROM",
     "LARP_SDL_PATH",
     "LARP_SL_BUFFERS",
@@ -881,7 +870,6 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_VEH_REALLOC_FREE",
     "LARP_VEHICLE_REPAIR_GUARD",
     "LARP_TEST_REPAIR_MS",
-    "LARP_XESS_JITTER",
     "LARP_XMA_HOLD_MS",
     "LARP_XMA_REFILL",
     // Capture, tracing and runtime diagnostics.
@@ -1430,7 +1418,7 @@ pub(super) fn to_hex(bytes: &[u8; 16]) -> String {
 /// What a blob's name follows from, beyond the title pipeline's key.
 #[derive(Clone)]
 struct Parts {
-    /// The blobs' folder (adapter, driver and PIX mode, or vkd3d-proton's host).
+    /// The blobs' folder (adapter, driver and PIX mode).
     dir: Vec<u8>,
     /// [`PIPELINE_CODE`]: the translator, the host's description of a pipeline
     /// and the other sources a name follows from; with the executable's hash
@@ -1456,7 +1444,7 @@ struct Parts {
     /// modules as they were, but the driver refuses every blob made by the
     /// one before (`D3D12_ERROR_DRIVER_VERSION_MISMATCH`). Zeros if unknown.
     driver: [u8; 16],
-    /// The `LARP_` and `VKD3D_` variables that may change a description.
+    /// The `LARP_` variables that may change a description.
     env: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
@@ -1541,7 +1529,6 @@ fn translation_settings_for(float_bits: u32) -> [u8; 32] {
     hash.update(&[u8::from(larp_shader::emit::host_uses_wave32())]);
     hash.update(&larp_shader::emit::host_max_wave().to_le_bytes());
     hash.update(&float_bits.to_le_bytes());
-    crate::shader_cache::hash_amd_settings(&mut hash);
     hash.update(&[u8::from(larp_shader::emit::host_nvidia())]);
     hash.update(&[u8::from(larp_shader::emit::host_native_16bit())]);
     hash.update(&larp_shader::emit::shader_opt().to_le_bytes());
@@ -1620,10 +1607,7 @@ fn module_bytes(path: &Path) -> std::io::Result<[u8; 32]> {
 /// Whether the variable `key` may change what a pipeline is described as.
 fn affects_blobs(key: &OsStr) -> bool {
     let key = key.to_string_lossy().to_ascii_uppercase();
-    (key.starts_with("LARP_") || key.starts_with("VKD3D_"))
-        // translation_settings_for already hashes the selected pass mask.
-        // For example, RX 9070 auto and an explicit "on" emit the same DXIL.
-        && key != "LARP_AMD_FAST_FP"
+    key.starts_with("LARP_")
         && !RUNTIME_ONLY.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
@@ -1778,7 +1762,7 @@ mod tests {
             ("another vendor", |p| p.driver[0] ^= 1),
             ("driver unknown", |p| p.driver = [0; 16]),
             ("env value", |p| p.env[0].1 = b"2".to_vec()),
-            ("env added", |p| p.env.push((b"VKD3D_CONFIG".to_vec(), b"fault".to_vec()))),
+            ("env added", |p| p.env.push((b"LARP_X2".to_vec(), b"on".to_vec()))),
             ("env split", |p| p.env[0] = (b"LARP_X1".to_vec(), Vec::new())),
         ];
         let base = parts().identity();
@@ -1803,11 +1787,11 @@ mod tests {
             "LARP_PIPELINE_WAIT_MS", "LARP_FRAME_WAITS_SHARED", "LARP_PIPELINE_HOLD_PRIORITY", "LARP_WORKER_STACK_MB", "LARP_LOG",
             "LARP_LOG_FILE", "LARP_CARD_TIMES", "LARP_WARM_MANIFEST", "LARP_WARM_ACROSS_UPDATES", "LARP_HIDE_PIPELINE_BANNER",
             "LARP_GAME_LANGUAGE", "LARP_WEATHER_FIX", "LARP_WEATHER_LOCK_LIMIT", "LARP_RAIN_FIX", "LARP_VSYNC", "LARP_NO_TEARING", "larp_log", "PATH", "LARPX",
-            "LARP_SHADER_REPLACE", "VKD3D_CONFIG", "LARP_PRELOADX", "Larp_Pipeline_Blobs",
+            "LARP_SHADER_REPLACE", "LARP_PRELOADX", "Larp_Pipeline_Blobs",
         ];
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));
         let names: Vec<&[u8]> = env.iter().map(|(k, _)| k.as_slice()).collect();
-        assert_eq!(names, [&b"LARP_PRELOADX"[..], b"LARP_SHADER_REPLACE", b"Larp_Pipeline_Blobs", b"VKD3D_CONFIG"]);
+        assert_eq!(names, [&b"LARP_PRELOADX"[..], b"LARP_SHADER_REPLACE", b"Larp_Pipeline_Blobs"]);
     }
 
     #[test]
@@ -1837,7 +1821,7 @@ mod tests {
         for key in [
             "LARP_HDR_PAPER_WHITE", "LARP_HDR_MAX_NITS", "LARP_HDR_REFRESH",
             "LARP_NO_TEARING", "LARP_PERF_OVERLAY", "LARP_PANEL_SCALE", "LARP_OVERLAY_THEME", "LARP_DLSS_PRESET",
-            "LARP_XESS_FG", "Larp_Input_Script", "LARP_PROMPTS", "LARP_MNK_BINDINGS", "LARP_DS_TRIGGERS",
+            "Larp_Input_Script", "LARP_PROMPTS", "LARP_MNK_BINDINGS", "LARP_DS_TRIGGERS",
             "LARP_DS_TRIGGER_STRENGTH", "LARP_DS_TRIGGER_RUMBLE", "LARP_DS_HAPTICS", "LARP_DS_LIGHTBAR",
             "LARP_DS_TOUCHPAD", "LARP_DS_SDL", "LARP_OWNED", "LARP_DSTORAGE_CACHE_GB", "LARP_DSTORAGE_PRIORITY",
             "LARP_SUBRENDER_WORKERS", "LARP_ADAPTIVE_MIP_LIMITS",
@@ -1849,7 +1833,7 @@ mod tests {
             "LARP_NV_COMPILER_PRIO", "LARP_LAZY_PIPELINES", "LARP_LAZY_DRAWN_REPLAY",
             "LARP_CUT_PSO_PRELOAD", "LARP_WARM_SIBLINGS",
             "LARP_DEVICE_AHEAD",
-            "LARP_DATA_DIR", "LARP_TILES_AFTER_COPIES", "LARP_COMPILER_GUARD", "LARP_AMD_FAST_FP",
+            "LARP_DATA_DIR", "LARP_TILES_AFTER_COPIES",
             "LARP_SHADOW_SLABS", "LARP_COPY_SLAB", "LARP_DEFER_LISTS", "LARP_ALLOCATOR_RESETS",
             "LARP_DLSS_BIAS_MASK", "LARP_ALIAS_SHARE", "LARP_ALIAS_OWN", "LARP_ALIAS_WHOLE", "LARP_ALIAS_SHARE_MIN",
             "LARP_THIN_STREAM_YIELD", "LARP_THIN_THREADS", "LARP_THIN_EARLY_PRIORITY", "LARP_THIN_LARGEST_FIRST", "LARP_THIN_TRACE_MS",
@@ -1866,7 +1850,7 @@ mod tests {
             "LARP_PREPARE_TRIM",
             "LARP_FRAME_RATE", "LARP_MEM_LOG", "LARP_LOG_FILE",
             "LARP_TRANSITION_RUNS", "LARP_COALESCE_LIST_BARRIERS",
-            "LARP_DLSS_PATH", "LARP_FSR_PATH", "LARP_XESS_PATH",
+            "LARP_DLSS_PATH",
             "LARP_STRIPED_SWEEP", "LARP_UPLOAD_TAILS",
             "LARP_TWIN_FAST", "LARP_TWIN_OPT", "LARP_TWIN_SCOPED", "LARP_COPYBACK_OPT", "LARP_ASYNC_SCHED_OPT",
             "LARP_RT_BATCH_OPT", "LARP_MIPS_BURST_MIN", "LARP_MIPS_FRAME_BUDGET_MB",
@@ -1909,7 +1893,7 @@ mod tests {
             "LARP_VRAM_TRIM", "LARP_OVERLAY_PAD_CHORD", "LARP_ACHIEVEMENTS",
             "LARP_RESIDENCY_RECLAIM", "LARP_FIRST_LOAD_HEADROOM_MB",
             "LARP_INDIRECT_ADAPTIVE_SPLIT", "LARP_SL_REFLEX_MARKERS_OPT", "LARP_SL_REFLEX_SLEEP",
-            "LARP_COALESCE_REPEAT_BARRIERS", "LARP_TWIN_LEDGER", "LARP_XESS_ALLOW_TEARING",
+            "LARP_COALESCE_REPEAT_BARRIERS", "LARP_TWIN_LEDGER",
             "LARP_FRAME_CATCH_UP", "LARP_GEOMETRY_CHUNK_MB", "LARP_MODS_DISABLE_JOB_HOOKS",
             "LARP_PATCH_INSERTQ", "LARP_TEXTURE_BIAS", "LARP_ANISO_16", "LARP_SAMPLER_ONE_TAP",
             "LARP_HDR_BRIGHTNESS", "LARP_MODS_KEEP_JOB_HOOKS", "LARP_HELD_RUN_MERGE",
@@ -1930,13 +1914,13 @@ mod tests {
             "LARP_MODS_DIR", "LARP_NO_MODS", "LARP_MNK",
             "LARP_CAPTURE_UNKNOWN", "LARP_CAPTURE_WORLD_UNKNOWN", "LARP_CAPTUREX",
             "LARP_REPLAY_UNKNOWN", "LARP_TABLE_REPLAY_UNKNOWN",
-            "LARP_FSR_PATH_EXTRA",
+            "LARP_DLSS_PATH_EXTRA",
             "LARP_PIPELINE_RECOVERY_UNKNOWN",
             "LARP_FRAME_RATE_UNKNOWN", "LARP_MEM_LOG_UNKNOWN",
             "LARP_SEND_AS_PREPARED_UNKNOWN",
             "LARP_SWAP_BUFFERS_UNKNOWN", "LARP_FLIP_REBASE_UNKNOWN",
             "LARP_XMEM_LAZY_COMMIT_UNKNOWN", "LARP_ALLOCATOR_RETIRE_UNKNOWN",
-            "LARP_MFG_UNLOCKER_UNKNOWN", "LARP_RT", "LARP_AMD_GLASS_PREPASS", "VKD3D_CONFIG",
+            "LARP_MFG_UNLOCKER_UNKNOWN", "LARP_RT",
             "LARP_SHADER_REPLACE_SKIP", crate::pipeline::PROMOTED_CBV_BOUNDS_ENV, "LARP_MESH_TRIM",
             "LARP_SHADER_REPLACE_SKIP", "LARP_STEADY_SHADOW_EDGES", "LARP_SHADOW_SMOOTHING",
             crate::pipeline::PROMOTED_CBV_BOUNDS_ENV,
@@ -1965,7 +1949,7 @@ mod tests {
         let (_, list) = launcher.split_once("const MANAGED_LARP_ENV_KEYS: &[&str] = &[").unwrap();
         let (list, _) = list.split_once("];").unwrap();
         let keys: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
-        assert!(keys.len() > 40 && keys.iter().all(|key| key.starts_with("LARP_")), "{keys:?}");
+        assert!(keys.len() > 30 && keys.iter().all(|key| key.starts_with("LARP_")), "{keys:?}");
         // The replacements' folder, and ray tracing, which is always "hardware".
         let kept: Vec<&str> = keys.into_iter().filter(|key| affects_blobs(OsStr::new(key))).collect();
         assert_eq!(kept, ["LARP_SHADER_REPLACE", "LARP_RT"]);
@@ -1990,7 +1974,7 @@ mod tests {
             "LARP_VRAM_TRIM", "LARP_OVERLAY_PAD_CHORD", "LARP_ACHIEVEMENTS",
             "LARP_RESIDENCY_RECLAIM", "LARP_FIRST_LOAD_HEADROOM_MB",
             "LARP_INDIRECT_ADAPTIVE_SPLIT", "LARP_SL_REFLEX_MARKERS_OPT", "LARP_SL_REFLEX_SLEEP",
-            "LARP_COALESCE_REPEAT_BARRIERS", "LARP_TWIN_LEDGER", "LARP_XESS_ALLOW_TEARING",
+            "LARP_COALESCE_REPEAT_BARRIERS", "LARP_TWIN_LEDGER",
             "LARP_FRAME_CATCH_UP", "LARP_GEOMETRY_CHUNK_MB", "LARP_MODS_DISABLE_JOB_HOOKS",
             "LARP_PATCH_INSERTQ", "LARP_CORES", "LARP_TEXTURE_BIAS", "LARP_ANISO_16", "LARP_SAMPLER_ONE_TAP",
             "LARP_HDR_BRIGHTNESS", "LARP_MODS_KEEP_JOB_HOOKS", "LARP_HELD_RUN_MERGE",

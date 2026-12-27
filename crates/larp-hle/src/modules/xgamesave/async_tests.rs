@@ -206,7 +206,6 @@ fn cancellation_during_registration_cannot_read_or_delete_ahead_of_the_save() {
     assert!(!container_dir(&fixture.0, "slot").exists());
 }
 
-#[cfg(windows)]
 #[test]
 fn failed_commit_reports_its_hresult_and_keeps_the_previous_version() {
     use std::fs;

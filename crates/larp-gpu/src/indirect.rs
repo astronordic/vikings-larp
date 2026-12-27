@@ -61,10 +61,6 @@ fn clamp_source_with(parts: u32, headroom: u32) -> String {
     )
 }
 
-// Written for both compilers `D3DCompile` may be: Microsoft's and, under
-// Wine, vkd3d-shader's, which lacks `ByteAddressBuffer`/`RWByteAddressBuffer`
-// methods, `[allow_uav_condition]`, and embedded `[RootSignature(...)]`.
-// Root SRVs/UAVs take structured word buffers identically.
 const SOURCE: &str = r#"
 cbuffer Record : register(b0) {
     uint kind;
@@ -393,13 +389,6 @@ pub(crate) fn prewarm() {
     if let Err(e) = spawned {
         tracing::debug!(error = %e, "argument clamp: made at its first use");
     }
-}
-
-/// The clamp's pipeline: one of our own that any run can make, for what
-/// the host says of itself in a pipeline's cached blob
-/// (`crate::pipeline::blobs`).
-pub(crate) fn own_pipeline() -> Option<&'static ID3D12PipelineState> {
-    clamp().map(|c| &c.pso)
 }
 
 fn make() -> windows::core::Result<Clamp> {
@@ -2000,21 +1989,20 @@ mod tests {
         assert_eq!(SPLIT_BYTES, size_of::<[[u32; 3]; SPLIT as usize]>() as u64);
     }
 
-    #[cfg(windows)]
     #[test]
-    #[ignore = "requires a physical AMD D3D12 adapter"]
-    fn amd_hardware_clamp_readback() -> windows::core::Result<()> {
-        let device = crate::host::amd_test_device()?;
-        let (records, words) = amd_readback::<{ SPLIT as usize }>(&device, 345_600, 0)?;
+    #[ignore = "requires a hardware D3D12 adapter"]
+    fn hardware_clamp_readback() -> windows::core::Result<()> {
+        let device = crate::host::test_device()?;
+        let (records, words) = readback_parts::<{ SPLIT as usize }>(&device, 345_600, 0)?;
         assert_eq!(records, [PART, PART, PART, PART, PART, 17_925].map(|x| [x, 1, 1]));
         assert_eq!(words[0], 345_600 * 64);
         assert_eq!(words[5], 0);
 
-        let (records, words) = amd_readback::<4>(&device, 2 * PART + 7, 0)?;
+        let (records, words) = readback_parts::<4>(&device, 2 * PART + 7, 0)?;
         assert_eq!(records, [[PART, 1, 1], [PART, 1, 1], [7, 1, 1], [0, 1, 1]]);
         assert_eq!(words[0], (2 * PART + 7) * 64);
 
-        let (records, words) = amd_readback::<4>(&device, 230_400, 0)?;
+        let (records, words) = readback_parts::<4>(&device, 230_400, 0)?;
         assert_eq!(records, [PART, PART, PART, 33_795].map(|x| [x, 1, 1]));
         assert_eq!(words[0], 230_400 * 64);
         assert_eq!(words[5], 0);
@@ -2022,26 +2010,25 @@ mod tests {
         // Compare the same 480 x 136 full-rate request with #904's eight
         // parts, on isolated buffers only. Never execute the generated work.
         let groups = 480 * 136 * 8;
-        let (records, words) = amd_readback::<4>(&device, groups, 0)?;
+        let (records, words) = readback_parts::<4>(&device, groups, 0)?;
         assert_eq!(records, [PART, 0, 0, 0].map(|x| [x, 1, 1]));
         assert_eq!(words[0], PART * 64);
         assert_eq!(words[5], 1);
 
         let cost = groups * 64;
-        let (records, words) = amd_readback::<8>(&device, groups, BUDGET - cost)?;
+        let (records, words) = readback_parts::<8>(&device, groups, budget() - cost)?;
         assert_eq!(records, [PART, PART, PART, PART, PART, PART, PART, 63_495].map(|x| [x, 1, 1]));
-        assert_eq!(words[0], BUDGET);
+        assert_eq!(words[0], budget());
         assert_eq!(words[5], 0);
 
-        let (records, words) = amd_readback::<8>(&device, groups, BUDGET - cost + 1)?;
+        let (records, words) = readback_parts::<8>(&device, groups, budget() - cost + 1)?;
         assert_eq!(records, [[0; 3]; 8]);
-        assert_eq!(words[0], BUDGET);
+        assert_eq!(words[0], budget());
         assert_eq!(words[5], 1);
         Ok(())
     }
 
-    #[cfg(windows)]
-    fn amd_readback<const N: usize>(
+    fn readback_parts<const N: usize>(
         device: &ID3D12Device,
         groups: u32,
         spent: u32,
@@ -2145,7 +2132,7 @@ mod tests {
             while fence.GetCompletedValue() < 1 {
                 assert!(
                     start.elapsed() < Duration::from_secs(10),
-                    "AMD clamp fence timed out"
+                    "clamp fence timed out"
                 );
                 std::thread::sleep(Duration::from_millis(1));
             }
@@ -2160,7 +2147,7 @@ mod tests {
                 .cast::<[u32; 10]>()
                 .read_unaligned();
             back.Unmap(0, Some(&D3D12_RANGE::default()));
-            eprintln!("AMD clamp readback parts={N} groups={groups} spent={spent}: {records:?}, budget {words:?}");
+            eprintln!("clamp readback parts={N} groups={groups} spent={spent}: {records:?}, budget {words:?}");
             let probe = cfg!(feature = "diagnostics");
             assert_eq!(words[3], if probe { groups } else { 0 });
             assert_eq!(words[4], u32::from(probe && groups > N as u32 * PART));

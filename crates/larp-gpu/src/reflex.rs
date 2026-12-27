@@ -49,16 +49,10 @@
 //! before its submission, so no number carries submission and present
 //! markers without a simulation before them.
 //!
-//! The calls are NVAPI's (`nvapi64.dll`): the driver's own on Windows, and
-//! under Proton dxvk-nvapi's, which hands them to vkd3d-proton's low latency
-//! device (`VK_NV_low_latency2`). dxvk-nvapi numbers the frames anew in the
-//! order it first sees each; vkd3d-proton takes the number 0 as none,
-//! expects the presents' numbers to rise, and gives each submission the
-//! lowest number of a simulation start above the last present's end. Numbers
-//! from one counter, first marked at their ticks and presented in the ticks'
-//! order, meet all of it; where frames of ticks and frames of none mix (into
-//! and out of the loading screen) a present can come out of order, and
-//! vkd3d-proton then leaves it without a number.
+//! The calls are NVAPI's (`nvapi64.dll`), the driver's own. The frames'
+//! numbers come from one counter, first marked at their ticks and presented
+//! in the ticks' order, except where frames of ticks and frames of none mix
+//! (into and out of the loading screen).
 //!
 //! While the processor limits the frame rate there is no queue in front of
 //! the card to keep short, and the driver's sleep only delays the next
@@ -74,9 +68,8 @@
 //! settings, at the start and from its menu while the title runs. What is
 //! asked for is given to the driver by the title's thread that next comes
 //! to a tick, an origin event or a present, so these calls are first made
-//! where the host device is sure to be there. Under Proton NVAPI is not
-//! loaded at all while the mode stays off; on Windows the driver profile
-//! has loaded it before the device (`crate::nvprofile`).
+//! where the host device is sure to be there; the driver profile
+//! has loaded NVAPI before the device (`crate::nvprofile`).
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -293,7 +286,7 @@ static GIVING: Mutex<()> = Mutex::new(());
 /// second frame cap alongside `frame::Clock` (preventing double frame-capping
 /// and phase beating against `LARP_FLIP_REBASE`). Explicit
 /// `LARP_REFLEX_FRAME_LIMIT=1|on|true|yes` opts into passing `interval` to
-/// NVAPI/Streamline. Active frame generation (DLSS-G, FSR FG, XeFG) always
+/// NVAPI/Streamline. Active frame generation always
 /// suppresses this limit so it cannot cap generated output.
 pub(crate) fn frame_limit(interval: Duration) {
     INTERVAL_US.store(limit_us(interval, true), Relaxed);
@@ -332,7 +325,7 @@ fn limit_now(wanted: u8) -> u32 {
             parse_limit(&std::env::var("LARP_SL_REFLEX_LIMIT").unwrap_or_default())
         });
         if policy != Limit::Off {
-            let generated = if policy == Limit::Output && dlss_running() { crate::dlssfg::generated_each() } else { 0 };
+            let generated = if policy == Limit::Output && crate::dlssfg::running() { crate::dlssfg::generated_each() } else { 0 };
             return sl_limit_us(policy, true, interval, generated);
         }
     }
@@ -350,13 +343,13 @@ fn streamline_fg_now() -> bool {
     crate::streamline::active() && crate::dlssfg::dlss_wanted()
 }
 
-fn any_fg(streamline_dlss: bool, generated_each: u32, xefg: bool) -> bool {
-    streamline_dlss || generated_each != 0 || xefg
+fn any_fg(asked: bool, generated_each: u32) -> bool {
+    asked || generated_each != 0
 }
 
-/// Whether any frame generator (Streamline DLSS-G, FSR FG, or XeFG) is active.
+/// Whether frame generation is asked for or still active.
 fn fg_now() -> bool {
-    any_fg(streamline_fg_now(), crate::dlssfg::generated_each(), crate::xefg::on())
+    any_fg(streamline_fg_now(), crate::dlssfg::generated_each())
 }
 
 /// [`streamline_fg_now`] as last given to Streamline.
@@ -388,14 +381,7 @@ pub fn set(mode: Mode) {
 
 /// For the settings menu: how the mode stands now.
 pub fn status() -> String {
-    let (wanted, paused) = effective_now();
-    if paused {
-        return if WANTED.load(Relaxed) != Mode::Off as u8 {
-            "Paused while XeSS frame generation uses Intel XeLL.".to_owned()
-        } else {
-            String::new()
-        };
-    }
+    let wanted = wanted_now();
     let missing = API.get().and_then(|api| api.as_ref().err());
     status_of(wanted, GIVEN.load(Relaxed), ACTIVE.load(Relaxed), missing.map(String::as_str))
 }
@@ -411,14 +397,6 @@ fn status_of(wanted: u8, given: u8, active: bool, missing: Option<&str>) -> Stri
     }
 }
 
-/// `LARP_REFLEX_WITH_XEFG=1` overrides the automatic pause of NVAPI Reflex while
-/// Intel XeSS Frame Generation (which runs its own XeLL pacer and doubles DXGI
-/// presents) is active.
-fn reflex_with_xefg() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_REFLEX_WITH_XEFG").is_some_and(|v| v == "1"))
-}
-
 /// Where the calls go: Streamline's where it is set up
 /// (`crate::streamline`: DLSS frame generation needs Reflex to go through
 /// it), else NVAPI's.
@@ -428,30 +406,15 @@ enum Backend {
     Streamline,
 }
 
-/// Effective Reflex mode:
-/// - While Intel XeSS FG is active (running its own XeLL pacer on a proxy swap
-///   chain), pause raw NVAPI Reflex so the two sleepers do not fight over
-///   mismatched DXGI present counts (#224).
-/// - While NVIDIA DLSS Frame Generation through Streamline is enabled, promote
-///   `Off` to `On` because DLSS-G requires Reflex.
-fn effective(wanted: u8, reserved: bool, force: bool, dlss: bool) -> (u8, bool) {
-    if reserved && !force {
-        (Mode::Off as u8, true)
-    } else if wanted == Mode::Off as u8 && dlss {
-        (Mode::On as u8, false)
-    } else {
-        (wanted, false)
-    }
-}
-
-fn effective_now() -> (u8, bool) {
-    let wanted = WANTED.load(Relaxed);
-    effective(wanted, crate::xefg::reserves_latency(), reflex_with_xefg(),
-        wanted == Mode::Off as u8 && crate::streamline::active() && crate::dlssfg::dlss_wanted())
+/// Effective Reflex mode: while DLSS frame generation through Streamline is
+/// enabled, `Off` is promoted to `On`, because DLSS-G requires Reflex.
+fn effective(wanted: u8, dlss: bool) -> u8 {
+    if wanted == Mode::Off as u8 && dlss { Mode::On as u8 } else { wanted }
 }
 
 fn wanted_now() -> u8 {
-    effective_now().0
+    let wanted = WANTED.load(Relaxed);
+    effective(wanted, wanted == Mode::Off as u8 && streamline_fg_now())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -487,10 +450,6 @@ fn sl_limit_us(limit: Limit, on: bool, interval_us: u32, generated_each: u32) ->
         Limit::Output => interval_us.div_ceil(generated_each.saturating_add(1)),
         Limit::Fixed(us) => us,
     }
-}
-
-fn dlss_running() -> bool {
-    matches!(crate::dlssfg::running(), Some(crate::dlssfg::Generator::Dlss))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -573,7 +532,7 @@ const fn own_hold(policy: SlSleep, other_fg: bool, limited: bool, refresh: bool,
 }
 
 /// Whether what generates frames is something else than DLSS-G as the card
-/// has it, one frame to each of the title's: FSR, XeSS, or DLSS-G unlocked.
+/// has it, one frame to each of the title's: more of them, or DLSS-G unlocked.
 fn other_fg(any: bool, dlss_each: u32, unlocker: bool) -> bool {
     any && (dlss_each != 1 || unlocker)
 }
@@ -663,7 +622,7 @@ fn unlocker_active() -> bool {
 fn sl_sleep_now() -> bool {
     let policy = sl_sleep_policy();
     let limited = GIVEN_LIMIT_US.load(Relaxed) != 0;
-    let running = policy == SlSleep::Auto && !limited && dlss_running();
+    let running = policy == SlSleep::Auto && !limited && crate::dlssfg::running();
     should_sl_sleep(policy, running, running && unlocker_active(), limited)
 }
 
@@ -715,23 +674,19 @@ struct Pacing {
     generating: bool,
     /// The generator is asked for, also before the present that starts it.
     dlss: bool,
-    fsr: bool,
-    xess: bool,
 }
 
 impl Pacing {
     const fn holds(self) -> bool {
-        self.limit || self.generating || self.dlss || self.fsr || self.xess
+        self.limit || self.generating || self.dlss
     }
 }
 
 fn sleep_held() -> bool {
     Pacing {
         limit: GIVEN_LIMIT_US.load(Relaxed) != 0,
-        generating: crate::dlssfg::running().is_some(),
+        generating: crate::dlssfg::running() || crate::dlssfg::generated_each() != 0,
         dlss: streamline_fg_now(),
-        fsr: crate::dlssfg::generated_each() != 0,
-        xess: crate::xefg::reserves_latency(),
     }
     .holds()
 }
@@ -1445,7 +1400,7 @@ fn give() {
 fn give_lift() {
     let _one = GIVING.lock().unwrap_or_else(PoisonError::into_inner);
     let lift = LIFT.load(Relaxed);
-    if GIVEN_LIFT.swap(lift, Relaxed) == lift || crate::xefg::reserves_latency() {
+    if GIVEN_LIFT.swap(lift, Relaxed) == lift {
         return;
     }
     let mode = GIVEN.load(Relaxed);
@@ -1531,9 +1486,6 @@ pub(crate) fn interface() -> Result<Query, String> {
 
 fn load() -> Result<Api, String> {
     let host = crate::host::host().ok_or("no host device")?;
-    if !larp_shader::emit::host_nvidia() {
-        return Err("Reflex requires an NVIDIA adapter".to_owned());
-    }
     let query = interface()?;
     let find = |id: u32, name: &str| {
         // SAFETY: NVAPI's export ([`Query`]).
@@ -2191,7 +2143,7 @@ mod tests {
     fn only_native_2x_generation_is_the_layers_own_to_pace() {
         assert!(!other_fg(false, 0, false) && !other_fg(false, 0, true));
         assert!(!other_fg(true, 1, false));
-        // FSR or XeSS, more than one frame each, an unlocker.
+        // One still running that is no longer asked for, more than one frame each, an unlocker.
         assert!(other_fg(true, 0, false) && other_fg(true, 2, false) && other_fg(true, 1, true));
     }
 
@@ -2226,9 +2178,7 @@ mod tests {
         let none = Pacing::default();
         assert!(!none.holds());
         for pacing in [
-            Pacing { fsr: true, ..none },
             Pacing { dlss: true, ..none },
-            Pacing { xess: true, ..none },
             Pacing { generating: true, ..none },
             Pacing { limit: true, ..none },
         ] {
@@ -3164,35 +3114,27 @@ mod tests {
 
     /// Whether the update thread sleeps and the markers go after the mode
     /// is given: what [`give`] records for the backend's answer.
-    fn runs(wanted: u8, reserved: bool, force: bool, dlss: bool, given: bool) -> bool {
-        active_after(effective(wanted, reserved, force, dlss).0, given)
+    fn runs(wanted: u8, dlss: bool, given: bool) -> bool {
+        active_after(effective(wanted, dlss), given)
     }
 
     #[test]
     fn effective_off_stops_reflex_and_frame_generation_keeps_it() {
         let (off, on, boost) = (Mode::Off as u8, Mode::On as u8, Mode::Boost as u8);
         // Off from the start, before the first tick: no sleep, no markers.
-        assert!(!runs(off, false, false, false, true));
+        assert!(!runs(off, false, true));
         // Toggled at run time: on, off, boost, off.
-        assert!(runs(on, false, false, false, true));
-        assert!(!runs(off, false, false, false, true));
-        assert!(runs(boost, false, false, false, true));
-        assert!(!runs(off, false, false, false, true));
+        assert!(runs(on, false, true));
+        assert!(!runs(off, false, true));
+        assert!(runs(boost, false, true));
+        assert!(!runs(off, false, true));
         // DLSS frame generation takes over with the mode off: promoted to
         // on, so its markers go; when it stops, off stops them again.
-        assert!(runs(off, false, false, true, true));
-        assert!(!runs(off, false, false, false, true));
-        // XeSS frame generation reserves latency for XeLL: paused whatever
-        // was asked, unless forced; back when it returns the reservation.
-        for wanted in [off, on, boost] {
-            assert!(!runs(wanted, true, false, false, true));
-            assert!(!runs(wanted, true, false, true, true));
-            assert_eq!(runs(wanted, true, true, false, true), wanted != off);
-        }
-        assert!(runs(on, false, false, false, true));
+        assert!(runs(off, true, true));
+        assert!(!runs(off, false, true));
         // Refused by the backend: nothing in any case.
         for (wanted, dlss) in [(off, true), (on, false), (boost, true)] {
-            assert!(!runs(wanted, false, false, dlss, false));
+            assert!(!runs(wanted, dlss, false));
         }
     }
 
@@ -3385,32 +3327,27 @@ mod tests {
     }
 
     #[test]
-    fn any_frame_generator_suppresses_reflex_frame_limit() {
-        assert!(!any_fg(false, 0, false));
-        assert!(any_fg(true, 0, false));
-        assert!(any_fg(false, 1, false)); // FSR FG 2x
-        assert!(any_fg(false, 2, false)); // 3x FG
-        assert!(any_fg(false, 0, true)); // XeFG
+    fn frame_generation_suppresses_reflex_frame_limit() {
+        assert!(!any_fg(false, 0));
+        assert!(any_fg(true, 0));
+        assert!(any_fg(false, 1));
+        assert!(any_fg(false, 2));
         let on = Mode::On as u8;
         for limit in [16_667, 25_000, 33_333] {
-            let generated = output_limit(limit, any_fg(false, 1, false));
+            let generated = output_limit(limit, any_fg(false, 1));
             assert_eq!(generated, 0);
             assert!(stale(on, on, limit, generated));
-            assert_eq!(output_limit(limit, any_fg(false, 0, false)), limit);
+            assert_eq!(output_limit(limit, any_fg(false, 0)), limit);
             assert!(stale(on, on, generated, limit));
         }
     }
 
     #[test]
-    fn fallback_applies_latest_request_and_keeps_streamline_promotion() {
+    fn streamline_frame_generation_promotes_only_off() {
         for mode in [Mode::Off, Mode::On, Mode::Boost] {
             let wanted = mode as u8;
-            assert_eq!(effective(wanted, true, false, false), (Mode::Off as u8, true));
-            assert_eq!(effective(wanted, true, true, false), (wanted, false));
-            for force in [false, true] {
-                assert_eq!(effective(wanted, false, force, false), (wanted, false));
-                assert_eq!(effective(wanted, false, force, true), (wanted.max(Mode::On as u8), false));
-            }
+            assert_eq!(effective(wanted, false), wanted);
+            assert_eq!(effective(wanted, true), wanted.max(Mode::On as u8));
         }
     }
 }

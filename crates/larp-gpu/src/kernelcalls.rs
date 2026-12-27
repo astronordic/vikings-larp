@@ -506,7 +506,7 @@ mod tests {
             let at = GetProcAddress(ntdll, c"NtFreeVirtualMemory".as_ptr().cast());
             at.map(|at| (at as *const [u8; STUB]).read_unaligned())
         };
-        // Wine's are its own, and so may be a security tool's.
+        // A security tool may have put its own there.
         if let Some(stub) = stub.filter(|s| s[..4] == [0x4c, 0x8b, 0xd1, 0xb8]) {
             assert!(known(&stub));
         }

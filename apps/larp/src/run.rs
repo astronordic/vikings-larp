@@ -556,7 +556,6 @@ fn before_the_device(temp: &Path) {
     // before the title has a chance to reserve its 32-bit graphics heap.
     // `main` reserved its place first of all: this is the second try.
     larp_hle::modules::xmem::reserve_low4g_cushion().log("before device creation");
-    #[cfg(windows)]
     {
         // mimalloc reads its Windows page-size options before main. Supply
         // a dedicated arena after the low-address guest reservation instead.
@@ -624,11 +623,10 @@ fn bvh_builder(image: &larp_loader::LoadedImage, hash: &str) -> Result<()> {
 }
 
 /// Unless `LARP_UPSCALER=off`: the title's FidelityFX upscaler is answered
-/// by DLSS or FSR (`larp_gpu::dlss`, `larp_gpu::fsr`): the four
-/// FidelityFX imports go to the layer and the title's upscaler pick is
-/// detoured to the FidelityFX path. Everything is checked first (the build's
-/// hooks, the imports, NGX and AMD's runtime on the host device); each of
-/// the two missing is said, and with neither the title is left as it is.
+/// by DLSS (`larp_gpu::dlss`): the four FidelityFX imports go to the layer
+/// and the title's upscaler pick is detoured to the FidelityFX path. Everything is checked first (the build's
+/// hooks, the imports, NGX on the host device); without DLSS the title
+/// keeps its own upscaler.
 fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<bool> {
     use larp_hle::dlss;
     let mode = larp_game::hooks::hooks(hash).and_then(|h| h.upscaler_mode);
@@ -657,28 +655,13 @@ fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<bool> {
         not_used(&format!("no import {missing}"));
         return Ok(false);
     }
-    // Each upscaler readied by itself: one missing leaves the other.
-    let mut ready = false;
-    for (upscaler, name, prepared) in [
-        (dlss::DLSS, "DLSS", dlss::prepare()),
-        (dlss::FSR, "FSR", larp_hle::fsr::prepare()),
-        (dlss::XESS, "XeSS", larp_hle::xess::prepare()),
-    ] {
-        match prepared {
-            Ok(line) => {
-                println!("dlss           {name}: {line}");
-                ready = true;
-            }
-            Err(why) => {
-                println!("dlss           {name} not there: {why}");
-                dlss::missing(upscaler, &why);
-            }
+    match dlss::prepare() {
+        Ok(line) => println!("dlss           DLSS: {line}"),
+        Err(why) => {
+            crate::hooks::upscaler_fallback(image.base(), &mode);
+            not_used(&why);
+            return Ok(false);
         }
-    }
-    if !ready {
-        crate::hooks::upscaler_fallback(image.base(), &mode);
-        not_used("none of DLSS, FSR and XeSS is there");
-        return Ok(false);
     }
     // The imports first: only the FidelityFX path calls them, and it is not
     // taken until the pick is detoured. The console's FidelityFX code is
@@ -691,8 +674,6 @@ fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<bool> {
     if hooked {
         // Frame generation goes by the upscaler dispatch's inputs.
         crate::hooks::camera_source(hash, image.base());
-        // Each generator's answer: DLSS's where Streamline is set up,
-        // AMD's where its runtime loads (`larp_hle::ffx::prepare`).
         for line in larp_hle::dlssfg::prepare() {
             println!("dlss           {line}");
         }

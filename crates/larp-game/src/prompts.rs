@@ -24,9 +24,7 @@ use larp_formats::gfx::{
     self, Change, Contour, Depth, Edge, Movie, Placement, Point, ShapeBody, Sprite,
 };
 
-#[cfg(windows)]
 mod font;
-#[cfg(windows)]
 pub mod hook;
 mod playstation;
 

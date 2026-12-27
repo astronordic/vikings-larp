@@ -27,13 +27,12 @@ enum Face {
 }
 
 impl Face {
-    /// The faces to ask for, in order. Wine has neither Segoe face; it has
-    /// Tahoma, and the Linux fonts it can see often include DejaVu Sans, which
-    /// has both signs. MS Gothic, which Proton ships, has the sign of Enter.
+    /// The faces to ask for, in order: the Segoe face, then what stands in
+    /// where it was removed. MS Gothic has the sign of Enter.
     fn names(self) -> &'static [&'static str] {
         match self {
             Self::Letters => &["Segoe UI", "Tahoma"],
-            Self::Signs => &["Segoe UI Symbol", "DejaVu Sans", "MS Gothic"],
+            Self::Signs => &["Segoe UI Symbol", "MS Gothic"],
         }
     }
 }

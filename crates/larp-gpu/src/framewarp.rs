@@ -175,7 +175,7 @@ pub(crate) enum WarpState {
     MissingDll = 2,
     /// NGX or feature 15 failed (sticky for this session).
     NgxFailed = 3,
-    /// FSR or XeSS frame generation, or `LARP_FRAME_WARP_WITH_FG=0` under DLSS-G.
+    /// `LARP_FRAME_WARP_WITH_FG=0` under DLSS-G.
     BlockedByFg = 4,
     /// Streamline refused the distortion field (until resize).
     FieldRefused = 5,
@@ -254,14 +254,6 @@ fn backend_blocker(dll_present: bool, failed: bool) -> Option<WarpState> {
     } else {
         None
     }
-}
-
-/// The reason with the conditions that hold regardless of the last frame.
-fn current_state() -> WarpState {
-    if crate::xefg::presents() {
-        return WarpState::BlockedByFg;
-    }
-    WarpState::from_u8(STATE.load(Ordering::Relaxed))
 }
 
 /// Lock states:
@@ -480,8 +472,6 @@ fn edge_pad() -> u32 {
 pub(crate) struct OverlayStats {
     /// Why the last frame was (not) warped.
     pub(crate) state: WarpState,
-    /// `LARP_FRAME_WARP_WITH_FG` (distinguishes the reasons for [`WarpState::BlockedByFg`]).
-    pub(crate) with_fg: bool,
     pub(crate) gpu_us: u64,
     pub(crate) age_ms: f32,
     pub(crate) warp_deg: f32,
@@ -490,8 +480,7 @@ pub(crate) struct OverlayStats {
 impl OverlayStats {
     fn now() -> Self {
         Self {
-            state: current_state(),
-            with_fg: WITH_FG.load(Ordering::Relaxed),
+            state: WarpState::from_u8(STATE.load(Ordering::Relaxed)),
             gpu_us: u64::from(LAST_GPU_US.load(Ordering::Relaxed)),
             age_ms: LAST_AGE_MS_X10.load(Ordering::Relaxed) as f32 / 10.0,
             warp_deg: LAST_WARP_DEG_X100.load(Ordering::Relaxed) as f32 / 100.0,
@@ -504,10 +493,9 @@ impl OverlayStats {
         match self.state {
             WarpState::MissingDll => MISSING_DLL.to_owned(),
             WarpState::NgxFailed => "NVIDIA Reflex 2 unavailable: NGX feature 15 failed (see log)".to_owned(),
-            WarpState::BlockedByFg if !self.with_fg => {
+            WarpState::BlockedByFg => {
                 "Paused: frame generation is on and LARP_FRAME_WARP_WITH_FG=0".to_owned()
             }
-            WarpState::BlockedByFg => "Paused: FSR/XeSS frame generation (use DLSS or turn it off)".to_owned(),
             WarpState::FieldRefused => "Paused: DLSS-G refused the distortion field (until resize)".to_owned(),
             WarpState::Stretched => "Paused: picture stretched to the window".to_owned(),
             WarpState::CalibratingMouse => "Frame Warp (calibrating mouse...)".to_owned(),
@@ -2936,7 +2924,6 @@ mod native {
         fn d3d12_scene_moves_but_hud_stays_fixed_on_both_paths() -> windows::core::Result<()> {
             use super::super::tests::test_view;
             use windows::Win32::Foundation::RECT;
-            use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
             use windows::Win32::Graphics::Dxgi::{
                 CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory4,
             };
@@ -2946,11 +2933,7 @@ mod native {
             // remains available for headless test runners.
             let device = unsafe {
                 let factory = CreateDXGIFactory1::<IDXGIFactory4>()?;
-                let mut hardware: Option<ID3D12Device> = None;
-                if D3D12CreateDevice(None, D3D_FEATURE_LEVEL_11_0, &mut hardware).is_err() {
-                    hardware = None;
-                }
-                let device = hardware.unwrap_or_else(test_device);
+                let device = crate::host::test_device().unwrap_or_else(|_| test_device());
                 if let Ok(adapter) =
                     factory.EnumAdapterByLuid::<IDXGIAdapter1>(device.GetAdapterLuid())
                 {
@@ -3244,7 +3227,6 @@ void TestSplat() {{
         }
 
         #[test]
-        #[cfg(windows)]
         fn d3dcompile_accepts_every_frame_warp_entry_point() {
             for entry in PASSES {
                 assert!(
@@ -3307,7 +3289,7 @@ mod tests {
     fn both_missing_dll_messages_point_to_get_runtimes() {
         // Keep the legacy NGX diagnostic within the overlay column width.
         let menu = MISSING_DLL.to_owned();
-        let overlay = OverlayStats { state: WarpState::MissingDll, with_fg: true, gpu_us: 0, age_ms: 0.0, warp_deg: 0.0 }
+        let overlay = OverlayStats { state: WarpState::MissingDll, gpu_us: 0, age_ms: 0.0, warp_deg: 0.0 }
             .status();
         assert_eq!(menu, overlay);
         for needle in ["nvngx_latewarp.dll", "Launcher -> Get Runtimes", "dlss/", "streamline/"] {
@@ -3538,7 +3520,7 @@ mod tests {
     #[test]
     fn telemetry_never_claims_calibration_when_blocked_or_failed() {
         let stats = |state| OverlayStats {
-            state, with_fg: true, gpu_us: 0, age_ms: 0.0, warp_deg: 0.0,
+            state, gpu_us: 0, age_ms: 0.0, warp_deg: 0.0,
         };
         for state in [
             WarpState::MissingDll, WarpState::NgxFailed, WarpState::BlockedByFg, WarpState::FieldRefused,
@@ -3551,16 +3533,14 @@ mod tests {
         assert!(stats(WarpState::CalibratingMouse).status().contains("calibrating mouse"));
         assert!(stats(WarpState::MissingDll).status().contains("nvngx_latewarp.dll"));
         assert!(stats(WarpState::NgxFailed).status().contains("NGX feature 15 failed"));
-        assert!(stats(WarpState::BlockedByFg).status().contains("FSR/XeSS"));
-        let env_off = OverlayStats { with_fg: false, ..stats(WarpState::BlockedByFg) };
-        assert!(env_off.status().contains("LARP_FRAME_WARP_WITH_FG=0"));
+        assert!(stats(WarpState::BlockedByFg).status().contains("LARP_FRAME_WARP_WITH_FG=0"));
         let ready_after_warp = OverlayStats { gpu_us: 120, age_ms: 9.5, warp_deg: 0.4, ..stats(WarpState::Ready) };
         assert!(ready_after_warp.status().contains("ready"));
         let warped = OverlayStats { state: WarpState::Active, ..ready_after_warp };
         assert!(warped.status().contains("120 us GPU"));
         // The F10 status row is 74 columns wide.
         let widest = OverlayStats { gpu_us: 50_000, age_ms: 100.0, warp_deg: 15.0, ..warped };
-        for s in (0..8).map(|v| OverlayStats { state: WarpState::from_u8(v), ..widest }).chain([env_off]) {
+        for s in (0..8).map(|v| OverlayStats { state: WarpState::from_u8(v), ..widest }) {
             assert!(s.status().chars().count() <= 74, "{}", s.status());
         }
         for v in 0..=8 {

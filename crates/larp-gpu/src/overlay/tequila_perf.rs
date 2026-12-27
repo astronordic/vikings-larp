@@ -329,16 +329,10 @@ impl FrameWarpInfo {
                 status_label: "Calibrating mouse",
                 detail: None,
             },
-            WarpState::BlockedByFg if !fw.with_fg => Self {
-                active: false,
-                ok: false,
-                status_label: "Off with FG",
-                detail: None,
-            },
             WarpState::BlockedByFg => Self {
                 active: false,
                 ok: false,
-                status_label: "FG unsupported",
+                status_label: "Off with FG",
                 detail: None,
             },
             WarpState::MissingDll => Self {
@@ -2114,7 +2108,6 @@ mod tests {
             pipelines_queued: 0,
             framewarp: Some(FrameWarpInfo::from_stats(FrameWarpStats {
                 state: WarpState::Active,
-                with_fg: true,
                 gpu_us: 120,
                 age_ms: 18.4,
                 warp_deg: 1.4,

@@ -677,7 +677,6 @@ impl Record {
 }
 
 /// The calling thread, and the title's frames above us.
-#[cfg(windows)]
 mod host {
     use std::ffi::c_void;
 
@@ -717,17 +716,6 @@ mod host {
             .map(|f| f - base)
             .take(super::CHAIN)
             .collect()
-    }
-}
-
-#[cfg(not(windows))]
-mod host {
-    pub(super) fn thread() -> u32 {
-        0
-    }
-
-    pub(super) fn title_chain(_base: usize, _size: usize) -> Vec<usize> {
-        Vec::new()
     }
 }
 

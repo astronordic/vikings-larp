@@ -335,7 +335,7 @@ impl Want {
     /// Keep the close-specific allocation fault scoped to close uploads.
     pub(crate) fn make_for_close(self) -> Option<Made> {
         self.make_with(|want| {
-            #[cfg(all(test, windows))]
+            #[cfg(test)]
             if !want.own && crate::shadow::first_upload_tests::refuse_close_arena() {
                 return None;
             }

@@ -1,5 +1,5 @@
-//! The reflections' hit distance for DLSS Ray Reconstruction (`DLSSD.SpecularHitDistance`), and for FSR's
-//! Ray Regeneration later: how far each reflected ray went, which lets the denoiser move a reflection with
+//! The reflections' hit distance for DLSS Ray Reconstruction (`DLSSD.SpecularHitDistance`):
+//! how far each reflected ray went, which lets the denoiser move a reflection with
 //! its own depth instead of the surface's (less smear) and keep mirror-like ones sharp.
 //!
 //! The game keeps it for a moment only: when its reflection temporal resolve

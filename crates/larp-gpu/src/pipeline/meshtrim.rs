@@ -23,14 +23,12 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use larp_shader::{Container, FourCC};
 
 /// Pairs that hold fewer groups at a time than this take part. `LARP_MESH_TRIM`: none unset, those
-/// below [`ENOUGH`] with `1`, every pair that gets more of them with `all`. NVIDIA only: [`groups`]
-/// was measured there. It changes the DXIL and so the names of the cached pipelines: not a
-/// runtime-only switch of the manifest.
-fn below(host: &crate::host::Host) -> u32 {
+/// below [`ENOUGH`] with `1`, every pair that gets more of them with `all`. It changes the DXIL and
+/// so the names of the cached pipelines: not a runtime-only switch of the manifest.
+fn below() -> u32 {
     static BELOW: OnceLock<u32> = OnceLock::new();
     *BELOW.get_or_init(|| {
-        let asked = asked(&std::env::var("LARP_MESH_TRIM").unwrap_or_default());
-        let below = if host.nr_adapter().is_some_and(|a| a.VendorId == 0x10de) { asked } else { 0 };
+        let below = asked(&std::env::var("LARP_MESH_TRIM").unwrap_or_default());
         tracing::info!(below, "groups at a time below which a mesh loses the outputs nothing reads (LARP_MESH_TRIM)");
         below
     })
@@ -75,8 +73,8 @@ fn groups(vertices: u32, primitives: u32, components: u32) -> u32 {
 /// The mesh and the pixel program without the outputs the latter never reads. `None`: as they
 /// are, since they do not take part, the card would not hold more groups or something in them is
 /// not known.
-pub(super) fn trim(host: &crate::host::Host, mesh: &[u8], pixel: &[u8]) -> Option<[Vec<u8>; 2]> {
-    let below = below(host);
+pub(super) fn trim(mesh: &[u8], pixel: &[u8]) -> Option<[Vec<u8>; 2]> {
+    let below = below();
     if below == 0 {
         return None;
     }

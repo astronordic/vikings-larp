@@ -127,13 +127,10 @@ pub fn pipeline_host() -> Result<larp_shader::emit::host::Host, String> {
         return Ok(device);
     }
     let host = cache_hardware()?;
-    // SAFETY: the offline creator synchronously submits the supplied
-    // descriptor to its own device, just like the runtime creator.
+    // SAFETY: the creator synchronously submits the supplied descriptor to
+    // its own device, just like the runtime creator.
     Ok(unsafe {
-        larp_shader::emit::host::Host::with_creator(
-            host.device.clone(),
-            crate::pipeline::host::compiler_guard::offline,
-        )
+        larp_shader::emit::host::Host::with_creator(host.device.clone(), larp_shader::emit::host::create_pipeline)
     })
 }
 
@@ -356,30 +353,6 @@ fn test_module_end(lines: &[&str], at: usize) -> Option<usize> {
         .skip(at + 2)
         .find(|(_, l)| l.starts_with(|c: char| !c.is_whitespace()))?;
     (line.trim_end() == "}").then_some(end)
-}
-
-// The warm pipeline manifest's view of the AMD translation settings
-// (`pipeline::manifest`). The translation cache keys the complete
-// `EffectiveSettings` instead ([`build`]), which holds all of these.
-// Include the *effective* kill policy, which varies by Radeon generation
-// even when the environment is identical (vodka-rdna 48f5910).
-pub(crate) fn hash_amd_settings(hash: &mut blake3::Hasher) {
-    if larp_shader::emit::host_is_amd() {
-        hash.update(b"amd");
-        // RDNA 2 needs per-lane descriptor indices in one additional program,
-        // even if a kill-policy override makes both generations look identical.
-        hash.update(&[larp_shader::emit::host_is_rdna2() as u8]);
-        if let Some(value) = larp_shader::emit::kills_go_on_key() {
-            hash.update(b"LARP_KILLS_GO_ON=");
-            hash.update(value.as_bytes());
-            hash.update(&[0]);
-        }
-        // RDNA#164: `LARP_JOIN_EDGES` defaults on for native AMD (off under Wine) and
-        // changes the emitted CFG, so cached DXIL from the other setting must not be reused.
-        // Adapted from VODKA v0.8.0 / larp-more-better v0.7.0, GPL-3.0-or-later.
-        hash.update(b"LARP_JOIN_EDGES=");
-        hash.update(&[u8::from(larp_shader::emit::join_edges_enabled())]);
-    }
 }
 
 /// The translator's sources as one digest (the `SOURCES_DIGEST` of VODKA's

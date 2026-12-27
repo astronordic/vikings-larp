@@ -404,14 +404,12 @@ pub fn view_slot_freeing(handle: u64) {
 /// names no view from there on ([`view`]), and this is the only word of
 /// it: what keeps, from pass to pass, what a slot
 /// holding a buffer view reads (`crate::draw`'s pass over the buffer views
-/// shaders pick by index) is told the slot changed. On Radeon leave that
-/// notification to the drain while a GPU submission can still name it.
+/// shaders pick by index) is told the slot changed.
 pub fn view_slot_freed(handle: u64) {
     if let Some((heap, index)) = shader_slot(handle)
         && let Some(host) = heap.host_after_replay()
     {
-        let held = host.amd && crate::slotfree::active();
-        host.buffer_slot_freed(index, held);
+        host.buffer_slot_freed(index);
     }
 }
 
@@ -426,12 +424,11 @@ pub fn view_slot_freed(handle: u64) {
 /// it a slot that showed a texture object held it until the pool handed the
 /// slot out again. The title releases every render-size target at a change
 /// of its settings and makes the new ones while the old slots still wait
-/// here, so in other slots, and the old targets' memory stayed. On AMD
-/// even a deferred view with no kept resource can have metadata in t255.
+/// here, so in other slots, and the old targets' memory stayed.
 pub(crate) fn view_slot_returning(handle: u64) {
     if let Some((heap, index)) = shader_slot(handle)
         && let Some(host) = heap.host_after_replay()
-        && (host.amd || host.keeps(index))
+        && host.keeps(index)
     {
         let _ = host.mirror_by(index, handle, host::By::Drain);
     }
@@ -2236,7 +2233,6 @@ fn read_on_stripe<const N: usize>(stripe: &std::sync::atomic::AtomicU64, mut rea
 /// title's heaps) by 16-byte loads, each one access.
 #[inline]
 fn read_words<const N: usize>(handle: u64) -> [u32; N] {
-    #[cfg(target_arch = "x86_64")]
     if handle & 15 == 0 {
         if N == 8 {
             // Fast path for full 32-byte view records (two aligned 16-byte loads,

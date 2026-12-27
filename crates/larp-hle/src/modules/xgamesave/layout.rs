@@ -38,7 +38,6 @@ pub(super) fn decode(file: &str) -> Option<String> {
 }
 
 pub(super) fn linked(meta: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         if meta.file_attributes() & 0x400 != 0 {

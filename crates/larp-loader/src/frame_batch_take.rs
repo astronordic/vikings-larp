@@ -254,7 +254,6 @@ mod tests {
 
     /// The title's own load, test and jump, run into a real `int3`: Windows,
     /// our handler, the wait and the way back.
-    #[cfg(target_arch = "x86_64")]
     #[test]
     fn a_real_breakpoint_waits_for_the_context_another_thread_gives_back() {
         use std::ptr::null;

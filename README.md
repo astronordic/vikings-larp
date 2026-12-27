@@ -1,10 +1,12 @@
 # vikings-larp
 
+> **Runs only on Windows 10 or 11 (x64) with an NVIDIA RTX graphics card.** Linux, Proton, Wine and AMD or Intel graphics are not supported: the program refuses to start there. AMD and Intel processors are fine.
+
 A Windows runtime for the Xbox version of Grand Theft Auto VI, tuned for NVIDIA RTX cards with 8 GB of video memory. It comes with a launcher.
 
 Based on [Tequila](https://github.com/recompdev/tequila) by recompdev. All credits are in [ATTRIBUTION.md](ATTRIBUTION.md).
 
-No game files are included, and neither are the runtime files of NVIDIA, AMD, Intel and Microsoft: the launcher's **Runtimes** tab downloads those. You need your own copy of the game.
+No game files are included, and neither are the runtime files of NVIDIA and Microsoft: the launcher's **Runtimes** tab downloads those. You need your own copy of the game.
 
 ## What it adds to Tequila
 
@@ -19,9 +21,9 @@ The full list is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Requirements
 
-- Windows 10 or 11, 64-bit
-- NVIDIA RTX graphics card with a current driver (AMD and Intel cards are not supported)
-- Processor with AVX2
+- Windows 10 or 11, x64
+- NVIDIA RTX graphics card with a current driver (a laptop may also have an integrated one)
+- AMD or Intel processor with AVX2
 - 16 GB of RAM and an SSD
 - [Microsoft Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe) (x64)
 
@@ -52,7 +54,6 @@ Builds do not update themselves. To enable the updater, set `VIKINGS_LARP_UPDATE
 | Mods | [docs/mods.md](docs/mods.md) |
 | Frame Warp | [docs/frame-warp.md](docs/frame-warp.md) |
 | Discord Rich Presence | [docs/discord-rpc.md](docs/discord-rpc.md) |
-| Linux (experimental, untested) | [linux/README.md](linux/README.md) |
 | Benchmark route | [docs/benchmark-route.md](docs/benchmark-route.md) |
 | Replay and picture comparison | [docs/gpu-replay.md](docs/gpu-replay.md), [docs/cpu-replay.md](docs/cpu-replay.md), [docs/visual-regression.md](docs/visual-regression.md) |
 

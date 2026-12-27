@@ -212,9 +212,7 @@ pub fn placed(windows: Windows, chunks: &[(usize, usize)]) {
 /// The content of `pages` (title memory, committed; sorted, apart) goes back
 /// to the system, the range left committed: `DiscardVirtualMemory`, which
 /// on Windows takes the pages out of the process's working set at once;
-/// where it refuses, `VirtualAlloc` with `MEM_RESET` (under Wine both come
-/// to `madvise(MADV_DONTNEED)` on the range: the memory goes back at once
-/// and a later read finds zeros). What each did is counted
+/// where it refuses, `VirtualAlloc` with `MEM_RESET`. What each did is counted
 /// (`crate::mips::given_up`).
 fn give_up(pages: &[(usize, usize)]) {
     use windows_sys::Win32::System::Memory::{DiscardVirtualMemory, MEM_RESET, PAGE_NOACCESS, VirtualAlloc};

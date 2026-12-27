@@ -37,8 +37,6 @@ fn on_an_nvidia_windows_wave32_host() {
     emit::set_host_native_16bit(true);
     emit::set_host_nvidia(true);
     emit::set_host_blackwell(false);
-    emit::set_host_amd(false);
-    emit::set_host_wine(false);
     emit::set_view_heap_limit(999_999);
     emit::set_view_title_limit(1_000_000 - (2 + (1 << 17) + (1 << 18)));
 }

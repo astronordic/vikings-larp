@@ -60,8 +60,7 @@ fn room(files: &[PageFile], now: u64, ram: u64, volume: impl Fn(char) -> Option<
 }
 
 /// The texts of a list value under Windows' memory settings; none where it
-/// cannot be read (Wine keeps no such list).
-#[cfg(windows)]
+/// cannot be read.
 fn list(value: &str) -> Vec<String> {
     use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_MULTI_SZ, RegGetValueW};
     let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
@@ -88,7 +87,6 @@ fn list(value: &str) -> Vec<String> {
     filled.split(|&c| c == 0).filter(|text| !text.is_empty()).map(String::from_utf16_lossy).collect()
 }
 
-#[cfg(windows)]
 fn volume(drive: char) -> Option<Volume> {
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     let root = [drive as u16, u16::from(b':'), u16::from(b'\\'), 0];
@@ -100,7 +98,6 @@ fn volume(drive: char) -> Option<Volume> {
 
 /// How many bytes Windows can still add to the page files; 0 where their size
 /// is fixed, there are none, or Windows does not say.
-#[cfg(windows)]
 pub(super) fn growth() -> u64 {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     static FILES: OnceLock<Vec<PageFile>> = OnceLock::new();
@@ -114,11 +111,6 @@ pub(super) fn growth() -> u64 {
     }
     // The commit limit is the RAM and the page files as they are now.
     room(files, m.ullTotalPageFile.saturating_sub(m.ullTotalPhys), m.ullTotalPhys, volume)
-}
-
-#[cfg(not(windows))]
-pub(super) fn growth() -> u64 {
-    0
 }
 
 #[cfg(test)]
@@ -166,7 +158,6 @@ mod tests {
         assert_eq!(room(&[('X', None)], 2 * GB, 16 * GB, |_| None), 0);
     }
 
-    #[cfg(windows)]
     #[test]
     fn this_pc_answers() {
         // Whatever this PC's settings are, the lists and the system volume read.

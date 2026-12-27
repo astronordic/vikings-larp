@@ -308,9 +308,8 @@ extern "C" int larp_d3d12ma_info_key_equal(const D3D12_RESOURCE_DESC* a, const D
 // What `desc` takes placed on 4 KiB, where that is allowed and is less than `whole` (what it takes
 // at the default alignment): `desc` then names that alignment, as the placed texture's description
 // must. Not for a target (the host allows those only the default) nor a texture of several samples.
-// A host that cannot place on 4 KiB answers with the default alignment, with a size made larger so
-// that it can align the texture itself (vkd3d-proton, where the driver wants more), or with no
-// size: each leaves `desc` as it was.
+// A host that cannot place on 4 KiB answers with the default alignment, or with no size:
+// each leaves `desc` as it was.
 static bool on_4k(ID3D12Device* device, D3D12_RESOURCE_DESC* desc, D3D12_RESOURCE_ALLOCATION_INFO* whole) {
     if (whole->SizeInBytes > SMALL_MOST || desc->Alignment != 0 || desc->SampleDesc.Count != 1 ||
         desc->Layout != D3D12_TEXTURE_LAYOUT_UNKNOWN || desc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER ||

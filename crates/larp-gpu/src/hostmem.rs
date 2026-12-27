@@ -182,7 +182,7 @@ pub(crate) enum NoPoolKind {
     /// (`pipeline/make.rs`, `host.rs`, `rt.rs`, `sharpen.rs`, etc.).
     Pipelines = 0,
     /// Third-party upscaler / denoiser / FG runtimes whose allocations are
-    /// opaque to the layer (DLSS SR/RR/FG/NR via NGX, FSR/FSRFG, XeSS/XeFG).
+    /// opaque to the layer (DLSS SR/RR/FG/NR via NGX).
     ExternalRuntime,
     /// Shader-visible CBV/SRV/UAV & sampler heaps (`PORTABLE_VIEWS = 1M`,
     /// `UNCAPPED_VIEWS = 2M`, plus per-pass heaps) and CPU shadow heaps.
@@ -224,7 +224,7 @@ impl NoPoolKind {
     pub(crate) fn name(self) -> &'static str {
         match self {
             NoPoolKind::Pipelines => "pipelines/PSO",
-            NoPoolKind::ExternalRuntime => "DLSS/FSR/XeSS",
+            NoPoolKind::ExternalRuntime => "DLSS",
             NoPoolKind::DescriptorHeaps => "descriptor heaps",
             NoPoolKind::CommandAllocators => "cmd allocators",
             NoPoolKind::QueryHeaps => "query heaps",

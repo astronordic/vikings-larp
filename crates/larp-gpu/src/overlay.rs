@@ -725,7 +725,7 @@ fn changed_panel(place: Place, drawn: u64) -> Option<(u64, Panel)> {
     (*number != drawn).then(|| (*number, panel.clone()))
 }
 
-pub(crate) use copy::{record, record_cover, unsubmitted};
+pub(crate) use copy::{record, record_cover};
 use copy::{Output as CornerOutput, Prepared, prepare_corner, prepare_corner_tequila};
 
 /// Hardware alpha-blending pass for translucent Tequila glassmorphism panels:
@@ -1164,9 +1164,6 @@ mod copy {
             Some(PendingTequila { number, output, telemetry_tick, picture });
     }
 
-    /// VRAM copies recorded into the last list, undone if the list is never submitted.
-    static RECORDED_UPLOADS: Mutex<Vec<Arc<AtomicBool>>> = Mutex::new(Vec::new());
-
     /// A panel as the last present drew it: the pixels it was blended from
     /// with their row pitch (none: a solid one), and where it went: x, y,
     /// width and height.
@@ -1178,14 +1175,6 @@ mod copy {
 
     /// The panels of the last present that drew any.
     static LAID: Mutex<Vec<Laid>> = Mutex::new(Vec::new());
-
-    pub(crate) fn unsubmitted() {
-        for flag in RECORDED_UPLOADS.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
-            flag.store(false, Ordering::Release);
-        }
-        // (Their pixels may never have reached the card's memory.)
-        LAID.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    }
 
     /// Records into `list` how much the panels hide of each pixel under
     /// them, over what `cover` holds: a texture of one channel and of the
@@ -1531,7 +1520,6 @@ mod copy {
         height: u32,
     ) -> Option<Vec<ID3D12Resource>> {
         let texel = texel(format)?;
-        RECORDED_UPLOADS.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let shown = |place: Place| SLOTS[place as usize].shown.load(std::sync::atomic::Ordering::Acquire);
         // The settings menu has the advisor's `Limiter:` row itself: no
         // alert or bar over the game while it shows.
@@ -1796,7 +1784,6 @@ mod copy {
             let mut kept = Vec::with_capacity(2);
             let src = if let Some((vram_res, bytes, uploaded)) = vram {
                 if !uploaded.swap(true, Ordering::AcqRel) {
-                    RECORDED_UPLOADS.lock().unwrap_or_else(|e| e.into_inner()).push(uploaded.clone());
                     // One-time GPU DMA copy from staging upload buffer into fast GDDR6X VRAM.
                     // COMMON auto-promotes to COPY_DEST on first copy; transition to PSR afterward.
                     unsafe {

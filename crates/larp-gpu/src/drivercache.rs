@@ -249,8 +249,8 @@ impl Schedule {
         })
     }
 
-    fn adaptive(self, nvidia: bool, wine: bool) -> bool {
-        nvidia && !wine && matches!(self, Self::Automatic | Self::Pressure)
+    fn adaptive(self) -> bool {
+        matches!(self, Self::Automatic | Self::Pressure)
     }
 
     fn keep_waiting(self, look: u32, accelerated: bool) -> bool {
@@ -472,7 +472,7 @@ pub(crate) fn start() {
         let Some(schedule) = Schedule::configured() else {
             return;
         };
-        let adaptive = schedule.adaptive(larp_shader::emit::host_nvidia(), crate::host::on_wine());
+        let adaptive = schedule.adaptive();
         PRESSURE_CHECK.store(adaptive, Ordering::Relaxed);
         match std::thread::Builder::new()
             .name("larp-driver-cache".into())
@@ -982,9 +982,6 @@ fn allocation_info(at: usize) -> Option<WIN32_MEMORY_REGION_INFORMATION> {
     type Query = unsafe extern "system" fn(*mut c_void, *const c_void, i32, *mut c_void, usize, *mut usize) -> i32;
     static API: std::sync::OnceLock<Option<Query>> = std::sync::OnceLock::new();
     let query = API.get_or_init(|| {
-        if crate::host::on_wine() {
-            return None;
-        }
         // SAFETY: the memory API set resolves to an already loaded system
         // module. The signature matches QueryVirtualMemoryInformation.
         unsafe {
@@ -1171,7 +1168,7 @@ fn still_view(view: &CacheView, at: usize, last: usize) -> bool {
     if let Some(info) = allocation_info(at) {
         return covers_piece(view, at, last, &info);
     }
-    // Wine, older Windows, or a failed query. Never retry a known mismatch.
+    // Older Windows, or a failed query. Never retry a known mismatch.
     [at, last].into_iter().all(|addr| {
         query(addr).is_some_and(|m| {
             m.Type == windows_sys::Win32::System::Memory::MEM_MAPPED
@@ -1431,7 +1428,7 @@ mod tests {
         assert!(trims_at_start(true, &large));
         assert!(!trims_at_start(true, &large[..1]));
         assert!(!trims_at_start(true, &[]));
-        // Explicit intervals, reports, other vendors and Wine.
+        // Explicit intervals and reports.
         assert!(!trims_at_start(false, &large));
     }
 
@@ -1558,18 +1555,16 @@ mod tests {
     }
 
     #[test]
-    fn early_check_preserves_explicit_schedules_and_non_native_paths() {
+    fn early_check_preserves_explicit_schedules() {
         assert_eq!(Schedule::parse(None), Some(Schedule::Automatic));
         assert_eq!(Schedule::parse(Some(" 1 ")), Some(Schedule::Automatic));
         for schedule in [Schedule::Automatic, Schedule::Pressure] {
-            assert!(schedule.adaptive(true, false));
-            assert!(!schedule.adaptive(false, false));
-            assert!(!schedule.adaptive(true, true));
+            assert!(schedule.adaptive());
         }
         assert!(!Schedule::Automatic.keep_waiting(1, false));
         for (value, secs) in [("report", 60), ("60", 60), ("8", 8), ("2", 2)] {
             let schedule = Schedule::parse(Some(value)).unwrap();
-            assert!(!schedule.adaptive(true, false));
+            assert!(!schedule.adaptive());
             assert_eq!(schedule.interval(), Duration::from_secs(secs));
             assert_eq!(schedule == Schedule::Report, value == "report");
         }
@@ -1663,7 +1658,6 @@ mod tests {
         assert!(!mistaken_for_file);
     }
 
-    #[cfg(windows)]
     #[test]
     fn interior_query_recognizes_a_real_read_only_data_view() {
         use std::os::windows::io::AsRawHandle;
@@ -1706,7 +1700,7 @@ mod tests {
             !module.is_null()
                 && GetProcAddress(module, c"QueryVirtualMemoryInformation".as_ptr().cast()).is_some()
         };
-        if supported && !crate::host::on_wine() {
+        if supported {
             assert!(info.is_some(), "native query rejected the test file mapping");
         }
         if let Some(info) = info {

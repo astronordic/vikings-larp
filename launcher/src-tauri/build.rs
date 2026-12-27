@@ -60,8 +60,7 @@ fn emit_shipped_shaders() {
 /// `winmm.dll` or `dxgi.dll`. Windows applies it before `main`, which limits
 /// later loads itself (see src/platform/windows/dll_search.rs).
 fn limit_imports_to_system32() {
-    let target = |key: &str| env::var(key).unwrap_or_default();
-    if target("CARGO_CFG_TARGET_OS") == "windows" && target("CARGO_CFG_TARGET_ENV") == "msvc" {
+    if env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "msvc") {
         println!("cargo:rustc-link-arg-bin=vikings-larp-launcher=/DEPENDENTLOADFLAG:0x800");
     }
 }

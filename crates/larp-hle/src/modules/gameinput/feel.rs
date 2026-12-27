@@ -136,7 +136,6 @@ fn relocate_shake_entry(entry: &[u8; 12], at: usize, trampoline: usize, image: s
     Some(relocated)
 }
 
-#[cfg(windows)]
 unsafe fn stock_trampoline(entry: &[u8; 12], at: usize, trampoline: usize, image: std::ops::Range<usize>) -> bool {
     use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -164,7 +163,6 @@ pub(super) struct Placed {
 ///
 /// # Safety
 /// The image is mapped and none of its code runs yet.
-#[cfg(windows)]
 pub(super) unsafe fn install(base: usize, size: usize) -> Placed {
     let bytes = |at: usize, len: usize| {
         (at + len <= size).then(|| unsafe { std::slice::from_raw_parts((base + at) as *const u8, len) })
@@ -287,12 +285,10 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
     fn image_holding_the_lookup() -> Vec<u8> {
         vec![0x90u8; LOOKUP + 0x100]
     }
 
-    #[cfg(windows)]
     #[test]
     fn install_places_nothing_in_an_image_with_other_code() {
         let mut image = image_holding_the_lookup();
@@ -301,7 +297,6 @@ mod tests {
         assert!(image.iter().all(|&b| b == 0x90));
     }
 
-    #[cfg(windows)]
     #[test]
     fn install_hooks_the_engine_lookup_it_recognizes() {
         let mut image = image_holding_the_lookup();

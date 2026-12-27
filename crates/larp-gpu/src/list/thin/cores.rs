@@ -83,7 +83,6 @@ pub(super) fn parse(bytes: &[u8]) -> Option<Classes> {
     )
 }
 
-#[cfg(windows)]
 fn described() -> Option<Vec<u8>> {
     use windows_sys::Win32::System::SystemInformation::{
         GetLogicalProcessorInformationEx, RelationProcessorCore,
@@ -114,11 +113,6 @@ fn described() -> Option<Vec<u8>> {
     )
 }
 
-#[cfg(not(windows))]
-fn described() -> Option<Vec<u8>> {
-    None
-}
-
 /// The host's processors by kind, read once (`None`: not described).
 pub(super) fn classes() -> Option<Classes> {
     static CLASSES: OnceLock<Option<Classes>> = OnceLock::new();
@@ -130,18 +124,10 @@ pub(super) fn on_slow_core() -> bool {
     let Some(classes) = classes().filter(Classes::hybrid) else {
         return false;
     };
-    #[cfg(windows)]
-    {
-        // SAFETY: a plain query of the calling thread.
-        let processor =
-            unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessorNumber() };
-        classes.is_slow(processor)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = classes;
-        false
-    }
+    // SAFETY: a plain query of the calling thread.
+    let processor =
+        unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessorNumber() };
+    classes.is_slow(processor)
 }
 
 /// Where the threads that translate lists run (`LARP_THIN_CORES`).

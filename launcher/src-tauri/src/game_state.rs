@@ -176,7 +176,6 @@ pub fn now_unix_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-#[cfg(windows)]
 mod win {
     use std::{ffi::c_void, sync::Mutex};
 
@@ -757,14 +756,6 @@ mod win {
             region,
             parent_region,
         })
-    }
-}
-
-#[cfg(not(windows))]
-mod win {
-    use super::{GameSnapshot, RegionTable};
-    pub fn sample(_preferred_pid: Option<u32>, _regions: Option<&RegionTable>) -> Option<GameSnapshot> {
-        None
     }
 }
 

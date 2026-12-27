@@ -529,7 +529,6 @@ export const upscalingTabFields: string[] = [
   'upscaler_sharpening',
   'upscaler_sharpener',
   'frame_generation',
-  'frame_generator',
   'useMfgUnlocker',
   'reflex',
   'frame_warp',
@@ -569,18 +568,17 @@ export const friendlyDescriptions: Record<string, string> = {
   hdr: 'HDR10 output (BT.2020 PQ). Requires Windows HDR enabled on an HDR display; falls back cleanly to SDR otherwise (applies on next launch).',
   resolution: 'Output display resolution.',
   frame_rate: 'Target frame-rate cap. Leave Auto or pick 60 for smooth pacing.',
-  upscaler: 'Render at a lower internal resolution and reconstruct cleanly with DLSS, FSR, or XeSS.',
+  upscaler: 'Render at a lower internal resolution and reconstruct cleanly with DLSS.',
   upscaler_mode: 'Higher quality renders more native pixels; Performance gives more FPS. Native / DLAA renders at full resolution for the best image (Series X only, needs the most VRAM).',
-  neural_rendering: 'Experimental DLSS 5 lighting and detail. Requires native Windows, a current driver and an active upscaler. Install the signed RTX 50 or unsigned openNR RTX 20/30/40 package in Runtimes. Uses more VRAM and reduces FPS.',
+  neural_rendering: 'Experimental DLSS 5 lighting and detail. Requires a current driver and an active upscaler. Install the signed RTX 50 or unsigned openNR RTX 20/30/40 package in Runtimes. Uses more VRAM and reduces FPS.',
   neural_rendering_scale: 'Lower settings reduce GPU work and fine detail while keeping the display resolution unchanged.',
   frame_warp: 'Experimental camera correction just before display. Requires an RTX GPU, an upscaler and nvngx_latewarp.dll from Runtimes. Works with frame generation off or set to DLSS.',
   frame_warp_reach: 'Limits rotation per frame. Values above the default of 1.9° can smear the edges of the image.',
   ray_reconstruction: 'Replaces built-in spatial RT denoisers with NVIDIA DLSS Ray Reconstruction. Requires nvngx_dlssd.dll in Runtimes.',
   beer_rr: 'Beer RR reflections: sharper and cleaner on water, wet roads, glass and cars. Needs a GeForce RTX card, best with 12 GB or more. Turning it on also turns on DLSS and Ray Reconstruction (applies on next launch).',
-  upscaler_sharpening: 'Post-upscale sharpening strength (HDR-safe AMD RCAS/CAS for DLSS, built-in RCAS for FSR).',
+  upscaler_sharpening: 'Post-upscale sharpening strength (HDR-safe AMD RCAS/CAS).',
   upscaler_sharpener: 'DLSS sharpening filter: RCAS prevents halos and damps RT grain (default); CAS adds extra micro-contrast pop.',
-  frame_generation: 'Inserts generated frames between rendered frames for smoother motion (FSR is 2×; XeSS is 2× on NVIDIA/AMD and up to 4× on Intel Arc).',
-  frame_generator: 'DLSS uses NVIDIA Streamline (2×–4×); FSR works on any GPU (2×); XeSS runs at 2× on NVIDIA/AMD and 2×–4× on Intel Arc.',
+  frame_generation: 'Inserts generated frames between rendered frames for smoother motion.',
   reflex: 'Reduces input latency, especially helpful with DLSS Frame Generation.',
   texture_detail: 'Lowering texture detail saves VRAM on 8 GB GPUs.',
   motion_blur: 'Camera and object motion blur.',
@@ -599,8 +597,6 @@ export interface SegmentedOption {
   value: string
   label: string
   matches?: string[]
-  disabled?: boolean
-  title?: string
 }
 
 export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
@@ -624,8 +620,6 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: 'default', label: 'Auto' },
     { value: 'off', label: 'Off' },
     { value: 'dlss', label: 'DLSS' },
-    { value: 'fsr', label: 'FSR' },
-    { value: 'xess', label: 'XeSS' },
   ],
   neural_rendering: [
     { value: 'off', label: 'Off', matches: ['default', 'off'] },
@@ -666,12 +660,6 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: '2x', label: '2×' },
     { value: '3x', label: '3×' },
     { value: '4x', label: '4×' },
-  ],
-  frame_generator: [
-    { value: 'default', label: 'Auto' },
-    { value: 'dlss', label: 'DLSS' },
-    { value: 'fsr', label: 'FSR' },
-    { value: 'xess', label: 'XeSS' },
   ],
   reflex: [
     { value: 'default', label: 'Auto' },
@@ -732,8 +720,6 @@ export const runtimeHighlights: Record<string, string> = {
   'dlss-nr': 'Optional · RTX 50 signed',
   'dlss-nr-compat': 'Optional · RTX 20/30/40 unsigned',
   'dlss-int8': 'RTX 20/30 INT8 Acceleration',
-  fsr: 'Universal FSR',
-  xess: 'Intel XeSS SR + FG',
   streamline: 'DLSS Frame Gen + Reflex',
   mfg: 'RTX 20/30/40 DLSS FG Unlocker',
 }

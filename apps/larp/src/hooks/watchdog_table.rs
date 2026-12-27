@@ -122,7 +122,6 @@ mod tests {
         assert!(wrapped(u32::MAX, u32::MAX, 0));
     }
 
-    #[cfg(target_arch = "x86_64")]
     #[unsafe(naked)]
     unsafe extern "system" fn probe_group(
         entry: *const u8,
@@ -159,7 +158,6 @@ mod tests {
         )
     }
 
-    #[cfg(target_arch = "x86_64")]
     #[test]
     fn native_probes_keep_valid_results_and_bound_zero_tables() {
         if !std::is_x86_feature_detected!("avx") {

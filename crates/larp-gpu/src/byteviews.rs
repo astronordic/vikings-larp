@@ -8,7 +8,7 @@
 //! (measured on D3D12Core 10.0.26100.9278 and on the Agility SDK's
 //! 1.620.2; a raw view ending at byte
 //! 0xFFFFFFC0 is taken, one ending at 0xFFFFFFF0 is not; unordered access
-//! views are not held to it; vkd3d-proton takes any). A view inside a
+//! views are not held to it). A view inside a
 //! host copy longer than 4 GiB needs a byte offset; the buffers of pieces
 //! (`crate::pieces`) are far shorter.
 //!
@@ -150,7 +150,7 @@ fn write_null_buffer(
 /// bytes of one of its elements (4 for a raw view, the stride of a
 /// structured one, the format's size of a typed one). A view the runtime
 /// refuses by byte offset gets a same-kind null SRV before publication. Without byte
-/// offset views (RDNA 2 on Microsoft's runtime, vkd3d-proton) a view by
+/// offset views a view by
 /// element ending past the first 4 GiB is written as a null buffer view of
 /// the same kind, said once, in place of removing the device.
 pub(crate) fn srv(

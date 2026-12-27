@@ -435,22 +435,13 @@ const SHADOW: ReplacementKey = (ReplacementHash(0x191e_caed_66ee_a3b1), "compute
 // above have not compiled it yet, so its translation runs on those hosts.
 const SHADOW_ALPHA: ReplacementKey = (ReplacementHash(0xab54_55fc_6abb_804f), "compute");
 
-// iws322112 via lucasreis1 (vodka-rdna #51) and m0rsec (VODKA #1192,
-// RX 7900 GRE on RADV). The portable CS_FormulaOperation uses the
-// null slot and shared constant-buffer view from view_heap_layout.hlsli.
-const FACE_RIG: ReplacementKey = (ReplacementHash(0x0aa7_9340_9479_4dbf), "compute");
-
-fn face_rig_supported(amd: bool, wine: bool, wave: u32, null: u32, heap_view: u32) -> bool {
-    amd && wine && wave == 64 && null == 999_999 && heap_view == 606_783
-}
-
-// This compute replacement was written and measured for NVIDIA only. Its
-// translation is the portable path everywhere else (Tequila 0.4.0).
+// This compute replacement was written and measured for NVIDIA only. A
+// translation for no named host keeps the portable path (Tequila 0.4.0).
 const NVIDIA_ONLY: u64 = 0x5772_4872_8544_d74b;
 
 // These replacements declare `[WaveSize(32)]`. A host whose largest wave is
-// narrower (some Intel Arc drivers report 8-16) cannot create the pipeline, so
-// these programs keep their translation there. RDNA (32-64) and NVIDIA (32) pass.
+// narrower cannot create the pipeline, so these programs keep their
+// translation there.
 const WAVE32_ONLY: [u64; 85] = [
     0x002e_93a6_cc2a_a355,
     0x0273_7aba_304c_298a,
@@ -705,10 +696,7 @@ fn structured_shadow(bytes: &[u8]) -> bool {
 }
 
 /// Called with the selected DXGI adapter, before preparation or gameplay workers start.
-pub(crate) fn needs_shadow_od(vendor: u32, wine: bool, name: &str, umd: impl FnOnce() -> Option<u64>) -> bool {
-    if vendor != 0x10de || wine {
-        return false;
-    }
+pub(crate) fn needs_shadow_od(name: &str, umd: impl FnOnce() -> Option<u64>) -> bool {
     let name = name.to_ascii_uppercase();
     let mut words = name.split_ascii_whitespace();
     let blackwell = words.clone().any(|word| word == "BLACKWELL")
@@ -861,15 +849,6 @@ impl Replacements {
         }
         let (nvidia, max_wave) = host();
         if !host_allows(key.0.0, nvidia, max_wave) {
-            return None;
-        }
-        if key == FACE_RIG && !face_rig_supported(
-            larp_shader::emit::host_is_amd(),
-            crate::host::on_wine(),
-            larp_shader::emit::host_max_wave(),
-            larp_shader::emit::view_heap_limit(),
-            larp_shader::emit::heap_view_slot(),
-        ) {
             return None;
         }
         if key == SHADOW_ALPHA && use_od {
@@ -1967,12 +1946,6 @@ fn reads_positions(file: &File) -> bool {
     })
 }
 
-/// vkd3d-proton's hash of a shader (`vkd3d_shader_hash`, FNV-1 over the
-/// bytes): the name of its dumps (`VKD3D_SHADER_DUMP_PATH`).
-fn fnv1(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| h.wrapping_mul(0x0000_0100_0000_01b3) ^ u64::from(b))
-}
-
 /// `host` with the structure views `views` declared as the translation of a
 /// substituted walk declares them (`emit::sites`): root SRV `SLOT_RTAS + k`,
 /// and a user-data dword of kind `USER_RTAS + k` naming the view's table and
@@ -2165,7 +2138,6 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
         file = %file.path.display(),
         size = file.bytes.len(),
         blake3 = %&blake3::hash(&file.bytes).to_hex()[..16],
-        vkd3d_hash = format_args!("{:016x}", fnv1(&file.bytes)),
         digest = if file.digest_set { "set (the file's did not match)" } else { "kept" },
         structure_views = %views_text(&file.views),
         heap_structures = file.heap,
@@ -2382,7 +2354,6 @@ mod tests {
             }
         }
         // Every other replacement is unaffected, whatever the host.
-        assert!(host_allows(0x0aa7_9340_9479_4dbf, false, 16));
         assert!(host_allows(0x191e_caed_66ee_a3b1, false, 0));
     }
 
@@ -2708,7 +2679,7 @@ mod tests {
     }
 
     #[test]
-    fn host_allows_across_amd_intel_and_nvidia() {
+    fn host_allows_follows_the_largest_wave_and_the_nvidia_gate() {
         use super::{WAVE32_ONLY, NVIDIA_ONLY, host_allows};
         let w8_12 = [
             0x1171_43a2_78e9_a631,
@@ -2721,55 +2692,30 @@ mod tests {
         ];
         for hash in w8_12 {
             assert!(WAVE32_ONLY.contains(&hash), "{hash:016x} missing from WAVE32_ONLY");
-            // NVIDIA Wave32
             assert!(host_allows(hash, true, 32), "{hash:016x} on NVIDIA");
-            // AMD RDNA Wave32/64
-            assert!(host_allows(hash, false, 64), "{hash:016x} on AMD RDNA");
-            // Intel Arc reporting narrow waves (< 32)
-            assert!(!host_allows(hash, false, 16), "{hash:016x} on Intel Arc 16");
-            assert!(!host_allows(hash, false, 8), "{hash:016x} on Intel Arc 8");
-            assert!(!host_allows(hash, false, 0), "{hash:016x} on unknown host");
+            for wave in [16, 8, 0] {
+                assert!(!host_allows(hash, false, wave), "{hash:016x} at wave {wave}");
+            }
         }
-        // It stays NVIDIA-only even on RDNA Wave64.
         assert!(host_allows(NVIDIA_ONLY, true, 32));
-        assert!(!host_allows(NVIDIA_ONLY, false, 64));
         assert!(!host_allows(NVIDIA_ONLY, false, 32));
         assert!(!host_allows(NVIDIA_ONLY, false, 16));
     }
 
     #[test]
-    fn facial_rig_requires_wave64_on_wine_and_the_portable_heap_layout() {
-        use super::face_rig_supported;
-        assert!(face_rig_supported(true, true, 64, 999_999, 606_783));
-        for (amd, wine, wave, null, heap_view) in [
-            (false, true, 64, 999_999, 606_783),
-            (true, false, 64, 999_999, 606_783),
-            (true, true, 32, 999_999, 606_783),
-            (true, true, 0, 999_999, 606_783),
-            (true, true, 64, 0, 1),
-            (true, true, 64, 2_097_151, 1_703_935),
-            (true, true, 64, 999_999, 606_782),
-        ] {
-            assert!(!face_rig_supported(amd, wine, wave, null, heap_view));
-        }
-    }
-
-    #[test]
-    fn shadow_guard_requires_native_blackwell_and_an_affected_driver() {
+    fn shadow_guard_requires_blackwell_and_an_affected_driver() {
         let name = "NVIDIA GeForce RTX 5070 Ti";
         let umd = |revision: u64| (32u64 << 48) | (16u64 << 16) | revision;
         for (revision, expected) in [(1599, false), (1600, true), (1692, true), (2099, true), (2100, false)] {
-            assert_eq!(needs_shadow_od(0x10de, false, name, || Some(umd(revision))), expected);
+            assert_eq!(needs_shadow_od(name, || Some(umd(revision))), expected);
         }
-        assert!(!needs_shadow_od(0x10de, false, name, || None));
-        assert!(!needs_shadow_od(0x10de, false, name, || Some((15 << 16) | 9144)));
-        assert!(!needs_shadow_od(0x10de, true, name, || panic!("Wine")));
-        assert!(!needs_shadow_od(0x1002, false, name, || panic!("AMD")));
+        assert!(!needs_shadow_od(name, || None));
+        assert!(!needs_shadow_od(name, || Some((15 << 16) | 9144)));
         for other in ["RTX 4090", "Quadro RTX 5000", "RTX 5000 Ada Generation", "RTX 500", "RTX 50000"] {
-            assert!(!needs_shadow_od(0x10de, false, other, || panic!("{other}")));
+            assert!(!needs_shadow_od(other, || panic!("{other}")));
         }
         for model in ["RTX 5060 Ti", "RTX 5070TI", "RTX 5090 Laptop GPU", "RTX PRO 6000 Blackwell"] {
-            assert!(needs_shadow_od(0x10de, false, model, || Some(umd(1692))));
+            assert!(needs_shadow_od(model, || Some(umd(1692))));
         }
     }
 
@@ -2826,29 +2772,6 @@ mod tests {
         })
     }
 
-    // #1107: verify the actual DXIL and its fixed bindings even on a
-    // build machine where the Radeon/Wine replacement stays inactive.
-    #[test]
-    #[ignore = "requires the unpacked release or LARP_SHADER_REPLACE"]
-    fn packaged_facial_rig_uses_only_user_data_and_the_table_srv() {
-        let replacements = super::read(&packaged_dir(), true).expect("read packaged shader replacements");
-        let file = replacements.files.get(&super::FACE_RIG).expect("packaged CS_FormulaOperation");
-        let mut bindings: Vec<_> = file.bindings
-            .iter()
-            .map(|b| (b.kind, b.space, b.lower, b.upper, b.structure()))
-            .collect();
-        bindings.sort_unstable();
-        let tables = u32::from(super::SLOT_TABLES);
-        assert_eq!(
-            bindings,
-            [
-                (2, super::USER_DATA_SPACE, 0, 0, false),
-                (4, super::ROOT_CBV_SPACE, tables, tables, false),
-            ]
-        );
-        assert!(file.views.is_empty() && !file.heap && file.interface.is_none());
-    }
-
     // Packaging checks file names and digests. Also run both actual files
     // through the runtime parser and selector for the system in #894.
     #[test]
@@ -2858,7 +2781,7 @@ mod tests {
         let replacements = super::read(&dir, true).expect("read packaged shader replacements");
         let selected = |revision| {
             let umd = (32u64 << 48) | (16u64 << 16) | revision;
-            needs_shadow_od(0x10de, false, "NVIDIA GeForce RTX 5060 Ti", || Some(umd))
+            needs_shadow_od("NVIDIA GeForce RTX 5060 Ti", || Some(umd))
         };
         let name = "191ecaed66eea3b1.compute.dxil";
         let guarded = replacements.active(SHADOW, selected(1692));
@@ -3125,13 +3048,6 @@ mod tests {
             shadow_od: od.map_or_else(OnceLock::new, |byte| OnceLock::from(Some(file(byte)))),
             skipped: Vec::new(),
         };
-        let mut portable = folder(1, None);
-        let without_face = portable.identity(false);
-        portable.files.insert(super::FACE_RIG, file(9));
-        assert_eq!(
-            portable.identity(false) != without_face,
-            portable.active(super::FACE_RIG, false).is_some()
-        );
         let mut alpha = folder(1, None);
         alpha.files.insert(super::SHADOW_ALPHA, file(5));
         assert_eq!(alpha.active(super::SHADOW_ALPHA, false).unwrap().bytes, [5]);

@@ -39,10 +39,10 @@ struct Made {
 pub(crate) fn made(copy: &Arc<HostTexture>, clear: Option<[u32; 5]>) {
     static WORKER: OnceLock<Option<mpsc::Sender<Made>>> = OnceLock::new();
     let worker = WORKER.get_or_init(|| {
-        if !crate::renderopt::enabled("LARP_DEPTH_MEMORY_AHEAD") || crate::host::on_wine() {
+        if !crate::renderopt::enabled("LARP_DEPTH_MEMORY_AHEAD") {
             return None;
         }
-        let host = crate::host::host().filter(|h| h.nr_adapter().is_some_and(|a| a.VendorId == 0x10de))?;
+        let host = crate::host::host()?;
         let (tx, rx) = mpsc::channel();
         let work = move || {
             if let Err(error) = work(&host.device, &rx) {

@@ -417,7 +417,6 @@ pub(super) fn wake() {
 }
 
 pub(super) fn start() {
-    #[cfg(windows)]
     {
         if FINISHED.get().is_some() {
             return;
@@ -448,7 +447,6 @@ pub(super) fn shutdown() {
     }
 }
 
-#[cfg(windows)]
 mod native {
     use std::ptr::{null, null_mut};
 

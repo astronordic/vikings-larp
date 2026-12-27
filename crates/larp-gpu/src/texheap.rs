@@ -778,7 +778,6 @@ mod tests {
 
     /// The cache's key holds every field of a description: two that differ
     /// in any one are two keys.
-    #[cfg(windows)]
     #[test]
     fn every_field_of_a_description_is_in_its_key() {
         use windows::Win32::Graphics::Direct3D12::*;

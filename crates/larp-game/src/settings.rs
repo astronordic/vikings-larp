@@ -40,7 +40,7 @@ pub enum Target {
     /// (`larp_gpu::framewarp::set_reach`).
     FrameWarpReach,
     /// What answers the title's upscaler (`larp_gpu::dlss`): 0 the
-    /// title's own, 1 DLSS, 2 FSR.
+    /// title's own, 1 DLSS.
     Upscaler,
     /// The upscaled picture's sharpening (`larp_gpu::sharpen`): 0 off
     /// to 1.
@@ -62,8 +62,6 @@ pub enum Target {
     /// The pictures frame generation makes to each of the title's frames
     /// (`larp_gpu::dlssfg`): 0 none, 1 to 3.
     FrameGeneration,
-    /// What generates them (`larp_gpu::dlssfg`): 1 DLSS, 2 FSR.
-    FrameGenerator,
     /// The levels below the title's choice every streamed texture is asked
     /// for (`larp_gpu::cardmem` `ask_texture_drop`): 0 to 2.
     TextureDetail,
@@ -112,7 +110,7 @@ impl Target {
     pub const fn layer_default(self) -> Option<&'static str> {
         match self {
             Target::Field { .. } | Target::OutputSize { .. } => None,
-            Target::Upscaler => Some("DLSS where the card has it, else FSR"),
+            Target::Upscaler => Some("DLSS where the card has it"),
             Target::UpscalerScale => None,
             Target::Sharpening => Some("0.2"),
             Target::RayReconstruction => Some("off"),
@@ -124,7 +122,6 @@ impl Target {
             Target::FrameWarp => Some("off"),
             Target::FrameWarpReach => Some("1.9"),
             Target::FrameGeneration => Some("off"),
-            Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
             Target::TextureDetail => Some("full"),
             Target::FirstPerson => Some("off"),
             Target::FirstPersonFov => Some("game"),
@@ -156,7 +153,6 @@ impl Target {
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
             | Target::FrameGeneration
-            | Target::FrameGenerator
             | Target::TextureDetail
             | Target::FirstPerson
             | Target::FirstPersonFov
@@ -731,9 +727,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler",
         page: Page::Picture,
         label: "Upscaler",
-        about: "Game Default (TAAU) uses the game's upscaler. At 1920x1080 it renders at 1280x720. Select DLSS, FSR or XeSS to change the render scale.",
+        about: "Game Default (TAAU) uses the game's upscaler. At 1920x1080 it renders at 1280x720. Select DLSS to change the render scale.",
         target: Target::Upscaler,
-        choices: TitleChoices::Fixed(&[c("off", 0.0), c("dlss", 1.0), c("fsr", 2.0), c("xess", 3.0)]),
+        choices: TitleChoices::Fixed(&[c("off", 0.0), c("dlss", 1.0)]),
         when: When::Reset,
         env: Some("LARP_UPSCALER"),
     },
@@ -758,7 +754,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler_sharpening",
         page: Page::Picture,
         label: "Upscaler sharpening",
-        about: "Sharpening strength for the upscaled picture (off to 1.0): runs AMD RCAS or CAS under DLSS, FSR's own RCAS under FSR, none with the title's own upscaler.",
+        about: "Sharpening strength for the upscaled picture (off to 1.0): runs AMD RCAS or CAS under DLSS, none with the title's own upscaler.",
         target: Target::Sharpening,
         choices: TitleChoices::Fixed(&[
             c("off", 0.0),
@@ -830,21 +826,11 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_generation",
         page: Page::Picture,
         label: "Frame generation",
-        about: "Pictures generated between the title's frames: one, two or three to each (2x to 4x; FSR is 2x; XeSS is 2x on NVIDIA/AMD and up to 4x on Intel Arc). Needs DLSS, FSR or XeSS upscaling.",
+        about: "Pictures generated between the title's frames: one, two or three to each (2x to 4x). NVIDIA DLSS frame generation: RTX 40/50 or MFG-Unlocker. Needs DLSS upscaling.",
         target: Target::FrameGeneration,
         choices: TitleChoices::Fixed(&[c("off", 0.0), c("2x", 1.0), c("3x", 2.0), c("4x", 3.0)]),
         when: When::Now,
         env: Some("LARP_FRAME_GENERATION"),
-    },
-    Setting {
-        key: "frame_generator",
-        page: Page::Picture,
-        label: "Frame generator",
-        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation (Streamline; RTX 40/50 or MFG-Unlocker), AMD FSR (2x on any card), or Intel XeSS (2x on NVIDIA/AMD, 2x-4x on Intel Arc; libxess_fg.dll + libxell.dll in xess\\ beside vikings-larp.exe; takes effect on restart).",
-        target: Target::FrameGenerator,
-        choices: TitleChoices::Fixed(&[c("dlss", 1.0), c("fsr", 2.0), c("xess", 3.0)]),
-        when: When::Now,
-        env: Some("LARP_FRAME_GENERATOR"),
     },
     Setting {
         key: "reflex",
@@ -860,7 +846,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_warp",
         page: Page::Picture,
         label: "Reflex 2 Frame Warp",
-        about: "Experimental. Warps the 3D view to your aim. RTX, nvngx_latewarp.dll and an upscaler. Alone or with DLSS FG, not FSR/XeSS FG. Off by default.",
+        about: "Experimental. Warps the 3D view to your aim. RTX, nvngx_latewarp.dll and an upscaler. Alone or with DLSS FG. Off by default.",
         target: Target::FrameWarp,
         choices: TitleChoices::Fixed(&[c("off", 0.0), c("on", 1.0)]),
         when: When::Now,
@@ -996,7 +982,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "scaling_mode",
         page: Page::Picture,
         label: "Render scale (title's)",
-        about: "The title's own render size as a part of the output size; while DLSS or FSR upscales its size is used instead.",
+        about: "The title's own render size as a part of the output size; while DLSS upscales its size is used instead.",
         // advancedGraphics.scalingMode: frame_render_ratio_by_mode_q.
         target: field(0x594, Kind::I32),
         choices: TitleChoices::Fixed(&[
@@ -1449,7 +1435,7 @@ mod tests {
         // F10 draws the value at column 34 and two 74-column rows of help.
         assert!(warp.label.len() < 32 && lines(warp.about, 74) <= 2, "{}", warp.about);
         assert!(warp.about.starts_with("Experimental"));
-        for needed in ["RTX", "nvngx_latewarp.dll", "upscaler", "DLSS FG", "not FSR/XeSS", "Off by default"] {
+        for needed in ["RTX", "nvngx_latewarp.dll", "upscaler", "DLSS FG", "Off by default"] {
             assert!(warp.about.contains(needed), "{needed}");
         }
         let reach = SETTINGS.iter().find(|s| s.key == "frame_warp_reach").unwrap();

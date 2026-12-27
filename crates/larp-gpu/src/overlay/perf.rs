@@ -154,7 +154,6 @@ pub(super) fn gpu_busy() -> Option<f32> {
 }
 
 /// Thread IDs and kernel + user times from a Windows x64 SystemProcessInformation snapshot.
-#[cfg(any(test, all(windows, target_arch = "x86_64")))]
 fn process_threads(mut buf: &[u8], me: u32) -> Vec<(u32, u64)> {
     const HEADER: usize = 0x100;
     const THREAD: usize = 0x50;
@@ -231,7 +230,6 @@ fn cpu_percent() -> Option<CpuPercentages> {
     /// of `CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD)` so it avoids mapping and
     /// unmapping a kernel section (`ZwUnmapViewOfSection`) and ~100 OpenThread
     /// syscalls every second while the F9 overlay is open.
-    #[cfg(all(windows, target_arch = "x86_64"))]
     fn threads() -> Vec<(u32, u64)> {
         use std::ffi::c_void;
         use windows_sys::Win32::System::Threading::GetCurrentProcessId;
@@ -278,12 +276,7 @@ fn cpu_percent() -> Option<CpuPercentages> {
         }
         Vec::new()
     }
-    #[cfg(not(all(windows, target_arch = "x86_64")))]
-    fn threads() -> Vec<(u32, u64)> {
-        Vec::new()
-    }
 
-    #[cfg(windows)]
     fn read() -> Option<Reading> {
         use windows_sys::Win32::Foundation::FILETIME;
         use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes, GetSystemTimes};
@@ -303,10 +296,6 @@ fn cpu_percent() -> Option<CpuPercentages> {
             idle: ticks(idle),
             total: ticks(sys_kernel) + ticks(sys_user),
         })
-    }
-    #[cfg(not(windows))]
-    fn read() -> Option<Reading> {
-        None
     }
 
     let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -969,19 +958,10 @@ mod sampler {
             // frame time; after the rate, in brackets, what the swap chain
             // was given while frame generation runs.
             let each = crate::dlssfg::generated_each();
-            let xess = crate::xefg::status().map(|(_, shown_each)| shown_each);
-            let backend = if xess.is_some() {
-                "XeSS"
-            } else {
-                crate::dlssfg::running().map_or("FG", crate::dlssfg::Generator::name)
-            };
+            let backend = if crate::dlssfg::running() { "DLSS" } else { "FG" };
             let shown = match (self.presents.front(), self.presents.back()) {
-                (Some(&(t0, c0)), Some(&(t1, c1))) if (each > 0 || xess.is_some()) && t1 > t0 => {
-                    let rate = (c1 - c0) as f64 / t1.duration_since(t0).as_secs_f64();
-                    Some(match xess {
-                        Some(shown_each) => rate * f64::from(shown_each),
-                        None => rate,
-                    })
+                (Some(&(t0, c0)), Some(&(t1, c1))) if each > 0 && t1 > t0 => {
+                    Some((c1 - c0) as f64 / t1.duration_since(t0).as_secs_f64())
                 }
                 _ => None,
             };
@@ -1153,29 +1133,17 @@ mod sampler {
 
             // Frame generation presented FPS & measured multiplier.
             let each = crate::dlssfg::generated_each();
-            let xess = crate::xefg::status().map(|(_, shown_each)| shown_each);
-            let fg_active = each > 0 || xess.is_some();
-            let fg_backend = fg_active.then(|| {
-                if xess.is_some() {
-                    "XeSS".to_owned()
-                } else {
-                    crate::dlssfg::running().map_or("FG", crate::dlssfg::Generator::name).to_owned()
-                }
-            });
+            let fg_active = each > 0;
+            let fg_backend = fg_active.then(|| if crate::dlssfg::running() { "DLSS" } else { "FG" }.to_owned());
             let fg_shown_fps = match (self.presents.front(), self.presents.back()) {
                 (Some(&(t0, c0)), Some(&(t1, c1))) if fg_active && t1 > t0 => {
-                    let rate = (c1 - c0) as f64 / t1.duration_since(t0).as_secs_f64();
-                    let shown = match xess {
-                        Some(shown_each) => rate * f64::from(shown_each),
-                        None => rate,
-                    };
+                    let shown = (c1 - c0) as f64 / t1.duration_since(t0).as_secs_f64();
                     (shown.is_finite() && shown > 0.0).then_some(shown as f32)
                 }
                 _ => None,
             };
             let fg_multiplier = match (fg_shown_fps, fps) {
                 (Some(shown), Some(base)) if base > 0.0 => Some((shown / base).clamp(1.0, 9.9)),
-                _ if xess.is_some_and(|m| m > 1) => xess.map(|m| m as f32),
                 _ if each > 0 => Some((each + 1) as f32),
                 _ => None,
             };
@@ -1192,30 +1160,18 @@ mod sampler {
                 Some([rw, rh, ow, oh]) => (Some((rw, rh)), Some((ow, oh))),
                 None => (None, crate::dlss::output_size()),
             };
-            let upscaler_id = crate::dlss::upscaler();
-            let (upscaler, upscaler_preset) = match upscaler_id {
-                crate::dlss::DLSS => (Some("DLSS".to_owned()), crate::dlss::active_preset()),
-                crate::dlss::FSR => (
-                    Some(crate::fsr::version().map_or_else(|| "FSR".to_owned(), |v| format!("FSR {v}"))),
-                    None,
-                ),
-                crate::dlss::XESS => (
-                    Some(crate::xess::version().map_or_else(|| "XeSS".to_owned(), |v| format!("XeSS {v}"))),
-                    None,
-                ),
-                _ => (None, None),
-            };
+            let dlss = crate::dlss::on();
+            let upscaler = dlss.then(|| "DLSS".to_owned());
+            let upscaler_preset = if dlss { crate::dlss::active_preset() } else { None };
             let adv_sample = super::super::advisor::latest_sample();
             let ray_reconstruction = adv_sample.is_some_and(|s| s.ray_reconstruction)
-                || (upscaler_id == crate::dlss::DLSS && crate::rr::ready());
+                || (dlss && crate::rr::ready());
             let neural_rendering = adv_sample.is_some_and(|s| s.neural_rendering)
                 || crate::dlss::nr::epoch() != 0;
             let account = crate::hostmem::now();
             let rt_active = account.pools[Pool::RayTracing as usize][Place::Card as usize] > 0;
             let hdr_active = crate::hdr::hdr_active();
-            let reflex_label = if crate::xefg::reserves_latency() {
-                Some("XeLL".to_owned())
-            } else if crate::reflex::presenting_frame() != 0
+            let reflex_label = if crate::reflex::presenting_frame() != 0
                 || (crate::streamline::active() && each > 0)
             {
                 Some("Reflex".to_owned())
@@ -1342,8 +1298,7 @@ mod sampler {
         let blocked = match fw.state {
             WarpState::MissingDll => Some(("no latewarp DLL", Tone::Fixed)),
             WarpState::NgxFailed => Some(("NGX failed", Tone::Fixed)),
-            WarpState::BlockedByFg if !fw.with_fg => Some(("off with FG (env)", Tone::Dim)),
-            WarpState::BlockedByFg => Some(("FG unsupported", Tone::Fixed)),
+            WarpState::BlockedByFg => Some(("off with FG (env)", Tone::Dim)),
             WarpState::FieldRefused => Some(("field refused", Tone::Fixed)),
             WarpState::Stretched => Some(("off: stretched", Tone::Dim)),
             WarpState::CalibratingMouse => Some(("calibrating mouse", Tone::Dim)),
@@ -1545,8 +1500,8 @@ mod sampler {
         #[test]
         fn frame_gen_row_shows_measured_multiplier_and_fits() {
             assert_eq!(frame_gen_value("DLSS", 240.0, 60.0).as_deref(), Some("DLSS 4.0x  240 fps"));
-            assert_eq!(frame_gen_value("XeSS", 119.0, 60.0).as_deref(), Some("XeSS 2.0x  119 fps"));
-            assert_eq!(frame_gen_value("FSR", 120.0, 0.0), None);
+            assert_eq!(frame_gen_value("DLSS", 119.0, 60.0).as_deref(), Some("DLSS 2.0x  119 fps"));
+            assert_eq!(frame_gen_value("DLSS", 120.0, 0.0), None);
             let widest = frame_gen_value("DLSS", 9999.0, 1.0).unwrap();
             assert!("frame gen".len() + 1 + widest.len() <= COLUMNS as usize, "{widest}");
         }
@@ -1589,16 +1544,14 @@ mod sampler {
         fn framewarp_overlay_rows_fit_columns() {
             let base = OverlayStats {
                 state: WarpState::Ready,
-                with_fg: true,
                 gpu_us: 0,
                 age_ms: 0.0,
                 warp_deg: 0.0,
             };
             let mut cases = vec![
-                OverlayStats { state: WarpState::Active, gpu_us: 120, age_ms: 21.6, warp_deg: 1.4, ..base },
-                OverlayStats { state: WarpState::Active, gpu_us: 99_999, age_ms: 100.0, warp_deg: 15.0, ..base },
-                OverlayStats { state: WarpState::Ready, gpu_us: 120, age_ms: 21.6, warp_deg: 1.4, ..base },
-                OverlayStats { with_fg: false, state: WarpState::BlockedByFg, ..base },
+                OverlayStats { state: WarpState::Active, gpu_us: 120, age_ms: 21.6, warp_deg: 1.4 },
+                OverlayStats { state: WarpState::Active, gpu_us: 99_999, age_ms: 100.0, warp_deg: 15.0 },
+                OverlayStats { state: WarpState::Ready, gpu_us: 120, age_ms: 21.6, warp_deg: 1.4 },
             ];
             cases.extend((0..8).map(|v| OverlayStats { state: WarpState::from_u8(v), ..base }));
             for stats in cases {

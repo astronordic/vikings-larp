@@ -1,17 +1,14 @@
 //! What ends the host's render passes, counted (diagnostics).
 //!
-//! vkd3d-proton records a list's draws into a Vulkan render pass that it
-//! opens at the first draw and ends when a later call needs it ended: a
+//! A list's draws stand in a render pass, opened at the first draw and
+//! ended when a later call needs it ended: a
 //! barrier, a compute dispatch, a change of targets, a copy. An ended pass
 //! is begun again at the next draw. This module watches every call the
 //! process makes on a host command list (it replaces entries of the host
 //! list's method table, so no call site is missed, the layer's or anyone
-//! else's), keeps the state vkd3d-proton keeps (a pass open, suspended or
-//! not) by its rules, and counts per frame what ended the passes.
-//!
-//! The rules are the ones read in vkd3d-proton's `command.c`
-//! (`d3d12_command_list_end_current_render_pass`; its argument says whether
-//! the pass is ended or only suspended):
+//! else's), keeps the pass's state (open, suspended or not) by the rules
+//! below, and counts per frame what ended the passes. The driver's own
+//! passes are not visible to it: the rules are a model.
 //!
 //! - ended: `Barrier` (unless every entry's SyncBefore is NONE and no
 //!   texture group is in it), `ResourceBarrier`, `OMSetRenderTargets` with
@@ -24,9 +21,8 @@
 //!   `WriteBufferImmediate`, an acceleration structure build.
 //!
 //! Not modelled: a pipeline whose depth layout differs from the open
-//! pass's ends it too (`d3d12_command_list_update_graphics_pipeline`);
-//! targets are compared by descriptor handle, vkd3d-proton compares the
-//! views behind them; a clear through another descriptor of a bound
+//! pass's ends it too; targets are compared by descriptor handle, not by
+//! the views behind them; a clear through another descriptor of a bound
 //! image.
 
 use std::cell::{Cell, RefCell};
@@ -147,7 +143,7 @@ fn counters() -> &'static Counters {
     &COUNTERS[recording_shard()]
 }
 
-/// A list's pass, as vkd3d-proton holds it.
+/// A list's pass.
 #[derive(Default, Clone, Copy)]
 struct Pass {
     open: bool,
@@ -651,8 +647,8 @@ mod tests {
     }
 }
 
-/// vkd3d-proton's `d3d12_command_list_barrier_is_noop`: every global and
-/// buffer entry's SyncBefore is NONE, and there is no texture group.
+/// Whether a `Barrier` call orders nothing: every global and buffer
+/// entry's SyncBefore is NONE, and there is no texture group.
 ///
 /// # Safety
 /// `groups` is `count` barrier groups with their entries.
@@ -691,7 +687,7 @@ unsafe fn no_op(count: u32, groups: *const D3D12_BARRIER_GROUP) -> bool {
 }
 
 /// Counts the calls on `list` and on every host list sharing its method
-/// table (all of them, under vkd3d-proton): the table's entries for the
+/// table: the table's entries for the
 /// calls above are replaced where the table is, so the host still knows its
 /// lists by the table's address.
 pub(crate) fn watch(list: &ID3D12GraphicsCommandList) {
@@ -712,8 +708,7 @@ pub(crate) fn watch(list: &ID3D12GraphicsCommandList) {
         });
         return;
     }
-    // The table must be the newest interface's too (it is one table in
-    // vkd3d-proton), or the entries past the first interface are not there.
+    // The table must be the newest interface's too, or the entries past the first interface are not there.
     if list.cast::<ID3D12GraphicsCommandList7>().map(|l| l.as_raw() != list.as_raw()).unwrap_or(true) {
         tracing::debug!("render passes: the host list's newest interface is another object, they are not counted");
         TABLE.store(usize::MAX, Relaxed);
@@ -779,7 +774,7 @@ pub(crate) fn report(frames: f64) {
     let resumed = per_frame(drain(|c| &c.resumed));
     let by_draws: [f64; 5] = std::array::from_fn(|i| per_frame(drain(|c| &c.by_draws[i])));
     tracing::debug!(
-        "  render passes on the host (vkd3d-proton's rules, from every call on a host list): {draws:.0} draws in \
+        "  render passes on the host (modelled, from every call on a host list): {draws:.0} draws in \
          {opened:.0} passes a frame, {:.1} draws a pass; passes of 1 draw {:.0}, of 2 to 3 {:.0}, of 4 to 15 {:.0}, \
          of 16 to 63 {:.0}, of 64 and more {:.0}; begun again after a suspension {resumed:.0}; target sets naming \
          the bound targets (no end) {:.0}; no-op Barrier calls {:.0}; indirect executions of a signature not ours \

@@ -1974,7 +1974,6 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(windows)]
     #[test]
     fn an_unreadable_cache_is_not_treated_as_empty() -> std::io::Result<()> {
         use std::os::windows::fs::OpenOptionsExt;

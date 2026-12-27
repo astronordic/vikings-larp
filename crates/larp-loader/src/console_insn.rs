@@ -28,19 +28,14 @@
 mod insertq_thunk;
 
 use iced_x86::{Code, Decoder, DecoderError, DecoderOptions, OpKind, Register};
-#[cfg(windows)]
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
-#[cfg(windows)]
 use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, FlushInstructionCache, M128A};
-#[cfg(windows)]
 use windows_sys::Win32::System::Memory::{
     MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE,
     PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_NOCACHE, PAGE_READONLY, PAGE_READWRITE,
     PAGE_WRITECOMBINE, PAGE_WRITECOPY, VirtualProtect, VirtualQuery,
 };
-#[cfg(windows)]
 use windows_sys::Win32::System::Performance::QueryPerformanceCounter;
-#[cfg(windows)]
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessorNumber};
 
 /// The host's page size: the faulting instruction's page is readable, the
@@ -481,31 +476,24 @@ impl Answers {
     }
 }
 
-#[cfg(windows)]
 thread_local! {
     static REGIONS: std::cell::Cell<Regions> = const { std::cell::Cell::new(Regions::EMPTY) };
     static ANSWERS: std::cell::Cell<Answers> = const { std::cell::Cell::new(Answers::EMPTY) };
 }
 
 /// Exceptions handled (diagnostics).
-#[cfg(windows)]
 static EMULATED: AtomicU64 = AtomicU64::new(0);
 /// Questions to Windows about memory (diagnostics).
-#[cfg(windows)]
 static QUERIES: AtomicU64 = AtomicU64::new(0);
 /// Bytes the zeroing loops zeroed (diagnostics).
-#[cfg(windows)]
 static ZEROED: AtomicU64 = AtomicU64::new(0);
 /// The kinds of [`Op`] logged once, by [`Op::kind`]'s bits.
-#[cfg(windows)]
 static LOGGED: AtomicU32 = AtomicU32::new(0);
 /// Serializes `clwb`, `monitorx`/`mwaitx`, and `insertq` patches, including protection changes on shared pages.
-#[cfg(windows)]
 static REPLACING: AtomicBool = AtomicBool::new(false);
 /// Whether faulting 3-byte `monitorx`/`mwaitx` sites are patched in-place (`LARP_PATCH_WAITS`).
 static PATCH_WAITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Count of `monitorx`/`mwaitx` sites patched in-place (diagnostics).
-#[cfg(windows)]
 static WAITS_PATCHED: AtomicU64 = AtomicU64::new(0);
 
 fn waits_patch_live() -> bool {
@@ -555,7 +543,6 @@ fn resolve_wait_patch(env_val: Option<&str>, has_mwaitx: bool) -> bool {
 ///
 /// # Safety
 /// `ctx` is the faulting thread's context, from the exception being dispatched.
-#[cfg(windows)]
 pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
     let rip = ctx.Rip;
     let mut bytes = [0u8; WINDOW];
@@ -610,7 +597,6 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
 ///
 /// # Safety
 /// As [`emulate`].
-#[cfg(windows)]
 unsafe fn apply(ctx: &mut CONTEXT, op: Op, next: u64, code: &[u8]) -> bool {
     match op {
         Op::Clzero { addr32 } => {
@@ -731,7 +717,6 @@ unsafe fn apply(ctx: &mut CONTEXT, op: Op, next: u64, code: &[u8]) -> bool {
 ///
 /// # Safety
 /// As [`emulate`].
-#[cfg(windows)]
 unsafe fn zero(ctx: &mut CONTEXT, limit: u64, end: u64) -> bool {
     let mut rax = ctx.Rax;
     let mut flags = None;
@@ -767,7 +752,6 @@ unsafe fn zero(ctx: &mut CONTEXT, limit: u64, end: u64) -> bool {
 }
 
 /// The general register of this number in `ctx`.
-#[cfg(windows)]
 fn gpr(ctx: &mut CONTEXT, number: usize) -> Option<&mut u64> {
     Some(match number {
         0 => &mut ctx.Rax,
@@ -791,7 +775,6 @@ fn gpr(ctx: &mut CONTEXT, number: usize) -> Option<&mut u64> {
 }
 
 /// What Windows says of the region that holds `at`.
-#[cfg(windows)]
 fn query(at: u64) -> Option<MEMORY_BASIC_INFORMATION> {
     QUERIES.fetch_add(1, Relaxed);
     // SAFETY: the structure is plain data, which VirtualQuery fills.
@@ -805,7 +788,6 @@ fn query(at: u64) -> Option<MEMORY_BASIC_INFORMATION> {
 /// be written. Writable includes committed copy-on-write views. Ignore
 /// caching modifiers but never a guard page. Asks Windows only when the
 /// thread remembers no such region.
-#[cfg(windows)]
 fn writable_end(at: u64) -> Option<u64> {
     let remembered = REGIONS.try_with(|r| {
         let mut regions = r.get();
@@ -835,7 +817,6 @@ fn writable_end(at: u64) -> Option<u64> {
 
 /// Whether the page after the one holding `rip` is readable, asked once per
 /// address and thread.
-#[cfg(windows)]
 fn next_page_readable(rip: u64) -> bool {
     let remembered = ANSWERS.try_with(|a| {
         let mut answers = a.get();
@@ -880,7 +861,6 @@ fn next_page_readable(rip: u64) -> bool {
 ///
 /// # Safety
 /// `len` bytes at `at` are code of the process.
-#[cfg(windows)]
 unsafe fn jump_over(at: u64, len: usize) -> bool {
     let word = at & !7;
     let shift = 8 * (at - word);
@@ -914,10 +894,8 @@ unsafe fn jump_over(at: u64, len: usize) -> bool {
     replaced
 }
 
-#[cfg(windows)]
 struct Replacing;
 
-#[cfg(windows)]
 impl Replacing {
     fn take() -> Option<Replacing> {
         // Made only once taken: dropping one lets the lock go, also another
@@ -926,23 +904,17 @@ impl Replacing {
     }
 }
 
-#[cfg(windows)]
 impl Drop for Replacing {
     fn drop(&mut self) {
         REPLACING.store(false, std::sync::atomic::Ordering::Release);
     }
 }
 
-#[cfg(windows)]
 const R_BYTES: usize = 0;
-#[cfg(windows)]
 const R_CROSSES: usize = 1;
-#[cfg(windows)]
 const R_BUSY: usize = 4;
-#[cfg(windows)]
 const R_CHANGED: usize = 5;
 
-#[cfg(windows)]
 unsafe fn patch_wait(op: Op, at: u64, code: &[u8]) {
     let (&[a, b, c], Some(new)) = (code, wait_patch(op)) else {
         return;
@@ -959,7 +931,6 @@ unsafe fn patch_wait(op: Op, at: u64, code: &[u8]) {
     }
 }
 
-#[cfg(windows)]
 unsafe fn rewrite(at: u64, was: &[u8], new: &[u8]) -> Result<(), usize> {
     let Some(_held) = Replacing::take() else {
         return Err(R_BUSY);
@@ -968,7 +939,6 @@ unsafe fn rewrite(at: u64, was: &[u8], new: &[u8]) -> Result<(), usize> {
     unsafe { rewrite_held(at, was, new) }
 }
 
-#[cfg(windows)]
 unsafe fn rewrite_held(at: u64, was: &[u8], new: &[u8]) -> Result<(), usize> {
     let len = new.len();
     if len == 0 || len > 8 || was.len() != len {
@@ -977,12 +947,6 @@ unsafe fn rewrite_held(at: u64, was: &[u8], new: &[u8]) -> Result<(), usize> {
     if crosses_block(at, len as u64) {
         return Err(R_CROSSES);
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        let _ = (at, was);
-        return Err(R_CHANGED);
-    }
-    #[cfg(target_arch = "x86_64")]
     {
         let word = word_for(at);
         let here = (at - word) as usize..(at - word) as usize + len;
@@ -1022,7 +986,6 @@ unsafe fn rewrite_held(at: u64, was: &[u8], new: &[u8]) -> Result<(), usize> {
     }
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
 unsafe fn compare_exchange_8(at: u64, current: u64, new: u64) -> u64 {
     let seen: u64;
     // SAFETY: caller ensures `[at, at + 8)` is writable and lies within one
@@ -1039,23 +1002,16 @@ unsafe fn compare_exchange_8(at: u64, current: u64, new: u64) -> u64 {
     seen
 }
 
-#[cfg(windows)]
 const SCN_MEM_EXECUTE: u32 = 0x2000_0000;
-#[cfg(windows)]
 const ZERO_THUNK_SIZE: usize = 128;
-#[cfg(windows)]
 const THUNK_STATS_PAGE_OFFSET: usize = 4096;
-#[cfg(windows)]
 const THUNK_ALIGNED_HITS_OFFSET: usize = 0;
-#[cfg(windows)]
 const THUNK_UNALIGNED_FALLBACKS_OFFSET: usize = 64;
 
-#[cfg(windows)]
 static THUNK_STATS_PAGES: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
 
 /// Returns `(aligned_hits, unaligned_fallbacks)` recorded across all patched
 /// `clzero` zeroing thunks when diagnostic counters are enabled, or `(0, 0)`.
-#[cfg(windows)]
 pub fn clzero_thunk_stats() -> (u64, u64) {
     let pages = THUNK_STATS_PAGES.lock().unwrap_or_else(|e| e.into_inner());
     let mut aligned = 0u64;
@@ -1076,9 +1032,7 @@ pub fn clzero_thunk_stats() -> (u64, u64) {
 
 /// Whether the host processor natively implements AMD's `CLZERO` instruction
 /// (CPUID leaf `0x8000_0008`, EBX bit 0).
-#[cfg(windows)]
 fn host_has_clzero() -> bool {
-    #[cfg(target_arch = "x86_64")]
     {
         let max_ext = std::arch::x86_64::__cpuid(0x8000_0000).eax;
         if max_ext < 0x8000_0008 {
@@ -1087,17 +1041,11 @@ fn host_has_clzero() -> bool {
         let ext = std::arch::x86_64::__cpuid(0x8000_0008);
         ext.ebx & 1 != 0
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        false
-    }
 }
 
 /// Whether the host processor natively implements AMD's `MWAITX`/`MONITORX`
 /// instructions (CPUID leaf `0x8000_0001`, ECX bit 29).
-#[cfg(windows)]
 fn host_has_mwaitx() -> bool {
-    #[cfg(target_arch = "x86_64")]
     {
         let max_ext = std::arch::x86_64::__cpuid(0x8000_0000).eax;
         if max_ext < 0x8000_0001 {
@@ -1105,16 +1053,11 @@ fn host_has_mwaitx() -> bool {
         }
         std::arch::x86_64::__cpuid(0x8000_0001).ecx & (1 << 29) != 0
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        false
-    }
 }
 
 /// Configures `LARP_PATCH_WAITS` before title code runs so the VEH path never
 /// touches the environment. Zero-op on CPUs with hardware `mwaitx` unless
 /// explicitly forced on.
-#[cfg(windows)]
 fn configure_waits() {
     let has_mwaitx = host_has_mwaitx();
     let enabled = resolve_wait_patch(std::env::var("LARP_PATCH_WAITS").ok().as_deref(), has_mwaitx);
@@ -1131,7 +1074,6 @@ fn configure_waits() {
 
 /// Whether load-time `clzero` loop patching is enabled (`LARP_PATCH_CLZERO`,
 /// on by default when the host CPU lacks `CLZERO`).
-#[cfg(windows)]
 fn clzero_patch_enabled() -> bool {
     std::env::var_os("LARP_PATCH_CLZERO")
         .and_then(|v| v.into_string().ok())
@@ -1141,7 +1083,6 @@ fn clzero_patch_enabled() -> bool {
         })
 }
 
-#[cfg(windows)]
 fn clzero_stats_env_enabled() -> bool {
     std::env::var_os("LARP_CLZERO_STATS")
         .and_then(|v| v.into_string().ok())
@@ -1154,12 +1095,10 @@ fn clzero_stats_env_enabled() -> bool {
         })
 }
 
-#[cfg(windows)]
 fn clzero_stats_enabled() -> bool {
     cfg!(feature = "diagnostics") || clzero_stats_env_enabled()
 }
 
-#[cfg(windows)]
 fn maybe_start_clzero_stats_reporter() {
     if !clzero_stats_env_enabled() {
         return;
@@ -1197,7 +1136,6 @@ fn maybe_start_clzero_stats_reporter() {
     });
 }
 
-#[cfg(windows)]
 fn fill_nops(mut buf: &mut [u8]) {
     const NOPS: [&[u8]; 9] = [
         &[0x90],
@@ -1217,7 +1155,6 @@ fn fill_nops(mut buf: &mut [u8]) {
     }
 }
 
-#[cfg(windows)]
 fn emit_lock_inc_rip(code: &mut Vec<u8>, thunk_offset: usize, counter_off: usize) {
     let next_rip = thunk_offset + code.len() + 8;
     let disp = i32::try_from(counter_off as i64 - next_rip as i64)
@@ -1228,7 +1165,6 @@ fn emit_lock_inc_rip(code: &mut Vec<u8>, thunk_offset: usize, counter_off: usize
 
 /// Builds a leaf native x86-64 zeroing thunk for `Op::ZeroLoop { limit }`
 /// (`larpcity/larp#4648`).
-#[cfg(windows)]
 fn build_zero_loop_thunk(
     limit: u8,
     thunk_offset: usize,
@@ -1280,7 +1216,6 @@ fn build_zero_loop_thunk(
     code
 }
 
-#[cfg(windows)]
 fn emit_zero_thunks(block: *mut u8, with_stats: bool) -> anyhow::Result<usize> {
     let stats_off = with_stats.then_some(THUNK_STATS_PAGE_OFFSET);
     unsafe {
@@ -1310,7 +1245,6 @@ fn emit_zero_thunks(block: *mut u8, with_stats: bool) -> anyhow::Result<usize> {
     Ok(block as usize)
 }
 
-#[cfg(windows)]
 fn find_zero_loops(code: &[u8], at: usize) -> Vec<(usize, usize, u8)> {
     let mut sites = Vec::new();
     let mut i = 0;
@@ -1337,7 +1271,6 @@ fn find_zero_loops(code: &[u8], at: usize) -> Vec<(usize, usize, u8)> {
     sites
 }
 
-#[cfg(windows)]
 fn patch_zero_loop_sites(
     code: &mut [u8],
     at: usize,
@@ -1364,7 +1297,6 @@ fn patch_zero_loop_sites(
 /// # Safety
 /// `base` is the mapped image described by `info`, and no title code is
 /// running in it yet.
-#[cfg(windows)]
 pub(crate) unsafe fn patch_clzero_loops(
     base: usize,
     info: &larp_pe::ImageInfo,
@@ -1436,7 +1368,7 @@ pub(crate) unsafe fn patch_clzero_loops(
     Ok(patched)
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod clzero_patch_tests {
     use super::*;
 
@@ -1558,7 +1490,6 @@ mod clzero_patch_tests {
         assert_eq!(&buf[5..17], &loop_bytes);
     }
 
-    #[cfg(target_arch = "x86_64")]
     #[test]
     fn native_zero_thunk_executes_and_zeroes_aligned_range_preserving_regs() {
         use windows_sys::Win32::System::Memory::{
@@ -1600,7 +1531,6 @@ mod clzero_patch_tests {
         unsafe { VirtualFree(page as _, 0, MEM_RELEASE) };
     }
 
-    #[cfg(target_arch = "x86_64")]
     #[test]
     fn forced_unaligned_thunk_clzero_emulates_through_emulate_on_any_cpu() {
         use windows_sys::Win32::System::Memory::{
@@ -1714,7 +1644,7 @@ mod wait_patch_tests {
     }
 }
 
-#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[cfg(test)]
 mod wait_patch_exec_tests {
     use super::*;
     use windows_sys::Win32::System::Memory::{

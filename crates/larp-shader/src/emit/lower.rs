@@ -56,33 +56,10 @@ fn water_ray_accepted(s: &mut Shader, c: usize, id: V) -> V {
     s.m.cmp(c, pred::EQ, rejected, zero)
 }
 
-/// Raw-load predicate and scalar CBV discriminator for a masked t255 word.
-/// Adapted from lemonteaau's iceboerg00/larp-amd#209 via vodka-rdna 1d86ea3.
-/// Reading an image descriptor as a buffer can fault on Radeon. Preserve
-/// the original zero-stride CBV fallback on other adapters.
-fn heap_load_kind(s: &mut Shader, c: usize, stride: V, amd: bool) -> (V, V) {
-    let zero = s.m.i32(0);
-    let nonzero = s.m.cmp(c, pred::NE, stride, zero);
-    if !amd {
-        return (nonzero, zero);
-    }
-    let cbv = s.m.i32(super::shader::SLOT_STRIDE_CBV);
-    let not_cbv = s.m.cmp(c, pred::NE, stride, cbv);
-    (s.m.bin(c, Bin::And, nonzero, not_cbv), cbv)
-}
-
 /// Explicit-format tbuffer instructions unpack raw bytes in the shader.
 /// Only a typed load without an explicit format uses a typed descriptor.
 fn raw_buffer_handle(typed: bool, format: Option<u8>) -> bool {
     !typed || format.is_some()
-}
-
-fn raw_heap_load_guard(s: &mut Shader, c: usize, stride: V, active: Option<V>) -> V {
-    let (valid, _) = heap_load_kind(s, c, stride, true);
-    match active {
-        Some(active) => s.m.bin(c, Bin::And, active, valid),
-        None => valid,
-    }
 }
 
 /// Round to nearest, breaking ties toward positive infinity. Adding 0.5 in
@@ -361,8 +338,8 @@ pub fn promote_bindings_enabled() -> bool {
 }
 
 /// Whether a buffer's size query shares the uniform handle of the view's loads
-/// (`LARP_NV_UNIFORM_SIZE_VIEW`, opt-in, NVIDIA hosts only: AMD's `amdxc64` needs the
-/// dedicated handle, [`Lower::size_view_handle`]). Ported from larp-more-better v0.6.3
+/// (`LARP_NV_UNIFORM_SIZE_VIEW`, opt-in, NVIDIA hosts only) instead of the dedicated one
+/// ([`Lower::size_view_handle`]). Ported from larp-more-better v0.6.3
 /// (GPL-3.0-or-later).
 fn size_views_share_the_loads_handle() -> bool {
     host_nvidia() && super::nv_uniform_size_view_enabled()
@@ -548,8 +525,7 @@ pub(crate) fn env_switch_value(value: Option<&str>) -> bool {
 }
 
 /// An opt-in switch (`1`, `on`, `true` or `yes`): off unless set. VODKA v0.7.7's
-/// `TranslatorPolicy` reads `LARP_LOOP_EXIT` and `LARP_UNIFORM_FIRST_LANE` so, and leaves
-/// `LARP_JOIN_EDGES` to native AMD hosts (off on NVIDIA).
+/// `TranslatorPolicy` reads `LARP_LOOP_EXIT` and `LARP_UNIFORM_FIRST_LANE` so.
 pub(crate) fn env_opt_in(name: &str) -> bool {
     opt_in_value(std::env::var(name).ok().as_deref())
 }
@@ -4662,84 +4638,6 @@ fn lane_constant_masks(st: &Structured) -> bool {
 /// [`set_host_max_wave`].
 static HOST_MAX_WAVE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static HOST_NVIDIA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static HOST_IS_AMD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Tells the translator whether the host GPU is AMD's (`VendorId == 0x1002`):
-/// the AMD-only forms below are on then. From larpcity/larp's AMD builds.
-pub fn set_host_amd(on: bool) {
-    HOST_IS_AMD.store(on, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// Whether [`set_host_amd`] said the host GPU is AMD's.
-pub fn host_is_amd() -> bool {
-    HOST_IS_AMD.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-static HOST_ON_WINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Tells the translator whether the host runs under Wine/Proton (vkd3d-proton): the
-/// native-AMD-only defaults (`LARP_JOIN_EDGES`, `RDNA#164`) stay off there. Adapted from
-/// VODKA v0.8.0 / larp-more-better v0.7.0, GPL-3.0-or-later.
-pub fn set_host_wine(on: bool) {
-    HOST_ON_WINE.store(on, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// Whether [`set_host_wine`] said the host runs under Wine/Proton.
-pub fn host_on_wine() -> bool {
-    HOST_ON_WINE.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-static HOST_RDNA2: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Tells the translator whether the host GPU is an RX 6000 card (RDNA 2,
-/// [`super::rdna2_device`]): the AMD-only forms not yet run there are off by default then
-/// (`LARP_KILLS_GO_ON`).
-pub fn set_host_rdna2(on: bool) {
-    HOST_RDNA2.store(on, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// Whether [`set_host_rdna2`] said the host GPU is an RDNA 2 card.
-pub fn host_is_rdna2() -> bool {
-    HOST_RDNA2.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// A switch that is on for AMD hosts and off for others unless `name` says `0` or `1`.
-fn amd_switch(name: &str) -> bool {
-    match std::env::var(name).ok().as_deref().map(str::trim) {
-        Some("1") => true,
-        Some("0") => false,
-        _ => host_is_amd(),
-    }
-}
-
-/// `LARP_PLAIN_INTS`: bit fields, 24-bit multiply-adds and high products as shifts, masks and
-/// 64-bit multiplies (as larp writes them), not as `Ubfe`, `Ibfe`, `UMad`, `IMad`, `UMul`
-/// and `IMul`: with those, `amdxc64` crashed compiling the ray tracing resolve programs
-/// (`+0xe8f875`, a write to `0x2000000c`; RX 7900 XTX).
-pub fn plain_ints_enabled() -> bool {
-    amd_switch("LARP_PLAIN_INTS")
-}
-
-/// `LARP_COHERENT_VIEWS` (larp #1119): the UAVs of a compute program that hands data between
-/// its threads over group barriers are globally coherent. The console runs a group on one
-/// CU; an AMD host runs it on a WGP, two CUs with separate vector caches.
-pub fn coherent_views_enabled() -> bool {
-    amd_switch("LARP_COHERENT_VIEWS")
-}
-
-/// `LARP_BVH_FENCES`: the structure builder's atomics come after a device memory fence (port
-/// of VIctory-Belobug-AMD `72e748ea` / Darner `builder_fences`).
-pub fn bvh_fences_enabled() -> bool {
-    amd_switch("LARP_BVH_FENCES")
-}
-
-/// `LARP_HEAP_FIRST_LANE`: a pixel shader's uniform descriptor index that is not a constant is
-/// read from the first lane before its clamp. On Windows `amdxc64.dll` (RDNA 2 to 4, larp
-/// #151, #636) can otherwise make an address outside the view heap of it and lose the device
-/// (`0x887A0006`). From iceboerg00/larp-amd `5d7f95f`.
-pub fn heap_first_lane_enabled() -> bool {
-    amd_switch("LARP_HEAP_FIRST_LANE")
-}
 
 /// Tells the translator that the host GPU is NVIDIA (enables opt-in bit-exact NVIDIA
 /// float forms ported from longroad 630bdb4 / VIctory-RTX 7ef45ba4 / foxhound).
@@ -4982,18 +4880,6 @@ thread_local! {
     static LANE_PAIRS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// See [`with_quad_mask`].
     static QUAD_MASK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// See [`with_kills_going_on`].
-    static KILLS_GO_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// [from larp #3535] Runs `f` with every lane of a pixel program going on past its kills
-/// ([`Lower::quad_live`] taken as true everywhere): no lane asks its quad and none leaves at
-/// the kill, the killed ones run on until the export, which discards them. The lanes that go
-/// on keep their quad partners, so what they sample past the kill has its derivatives; the
-/// lanes of a quad without a live lane run on where the console's are out of EXEC, as at a
-/// kill inside a per-lane branch.
-pub(super) fn with_kills_going_on<R>(f: impl FnOnce() -> R) -> R {
-    crate::with_translation_setting(&KILLS_GO_ON, true, f)
 }
 
 /// Runs `f` with pixel programs lowered as their quad mask variant
@@ -5060,30 +4946,7 @@ pub fn host_uses_wave32() -> bool {
     if let Some(wave32) = TEST_HOST_WAVE32.get() {
         return wave32;
     }
-    FORCED_WAVE32.get() || HOST_MAX_WAVE.load(std::sync::atomic::Ordering::Relaxed) == 32
-}
-
-thread_local! {
-    /// See [`with_forced_wave32`].
-    static FORCED_WAVE32: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Whether the host's widest waves are 64 lanes, and so (AMD RDNA) it runs waves of 32 too.
-pub(super) fn host_runs_wave64() -> bool {
-    HOST_MAX_WAVE.load(std::sync::atomic::Ordering::Relaxed) == 64
-}
-
-/// Runs `f` (one program's translation) with the forms for a host of 32-lane waves, for a
-/// program that does not translate for 64 lanes. What it makes declares its wave size.
-pub(super) fn with_forced_wave32<R>(f: impl FnOnce() -> R) -> R {
-    struct Restore(bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            FORCED_WAVE32.set(self.0);
-        }
-    }
-    let _restore = Restore(FORCED_WAVE32.replace(true));
-    f()
+    HOST_MAX_WAVE.load(std::sync::atomic::Ordering::Relaxed) == 32
 }
 
 /// Whether this thread translates for lane pairs ([`LANE_PAIRS`]).
@@ -5347,13 +5210,6 @@ impl<'a> Lower<'a> {
             s.flags |= flags::EARLY_DEPTH;
         }
         s.ordered_views = super::by_hash::current_lowering().ordered_views;
-        if matches!(x.native.stage, HwStage::Cs) && coherent_views_enabled() {
-            let insts = || p.blocks.iter().flat_map(|b| &b.insts);
-            let memory = |i: &Inst| matches!(i.fields, Fields::Image { .. } | Fields::Buffer { .. });
-            s.coherent_views = insts().any(|i| i.name() == "s_barrier")
-                && insts().any(|i| memory(i) && i.name().contains("load"))
-                && insts().any(|i| memory(i) && (i.name().contains("store") || i.name().contains("atomic")));
-        }
         let insts = || p.blocks.iter().flat_map(|b| &b.insts);
         let writes_uavs = insts().any(|i| {
             matches!(i.fields, Fields::Image { .. } | Fields::Buffer { .. })
@@ -8455,7 +8311,7 @@ impl<'a> Lower<'a> {
 
     /// `f` as an f16 in the low bits, rounded toward zero (`rtz`) or to nearest even, on
     /// the bits: the host's own conversion rounds as it likes (D3D lets `f32tof16` round
-    /// toward zero; NVIDIA's, AMD's and WARP's do). f32 denormals read as zero (they round
+    /// toward zero; NVIDIA's and WARP's do). f32 denormals read as zero (they round
     /// to a zero either way); an overflow is infinity to nearest, the largest half toward
     /// zero; a NaN keeps the top of its payload, quieted (as RDNA2 converts).
     fn f16_emulated(&mut self, f: V, rtz: bool) -> V {
@@ -8536,7 +8392,7 @@ impl<'a> Lower<'a> {
     /// does: the shift is arithmetic then.
     fn bfe(&mut self, a: V, off: V, width: V, signed: bool) -> V {
         let c = self.cur;
-        if let Some(w) = self.s.m.int_value(width).filter(|_| !plain_ints_enabled()) {
+        if let Some(w) = self.s.m.int_value(width) {
             let w = w as u32;
             if w == 0 {
                 return self.s.m.i32(0);
@@ -8861,17 +8717,6 @@ impl<'a> Lower<'a> {
     /// The high dword of a 32 Ã— 32-bit product.
     fn mul_hi(&mut self, a: V, b: V, signed: bool) -> V {
         let c = self.cur;
-        if plain_ints_enabled() {
-            let i64t = self.s.m.int(64);
-            let ext = if signed { Cast::SExt } else { Cast::ZExt };
-            let a = self.s.m.cast(c, ext, a, i64t);
-            let b = self.s.m.cast(c, ext, b, i64t);
-            let m = self.s.m.bin(c, Bin::Mul, a, b);
-            let k32 = self.s.m.int_const(i64t, 32);
-            let hi = self.s.m.bin(c, Bin::LShr, m, k32);
-            self.s.flags |= flags::INT64;
-            return self.s.m.cast(c, Cast::Trunc, hi, self.s.t.i32);
-        }
         let i32t = self.s.t.i32;
         let pair = self.s.m.named_struct("dx.types.twoi32", vec![i32t; 2]);
         let opcode = if signed { 41 } else { 42 };
@@ -10589,13 +10434,6 @@ impl<'a> Lower<'a> {
         if !self.s.pixel || at != Some(self.cur_ir) {
             return Ok(t);
         }
-        if KILLS_GO_ON.get() {
-            // ([`with_kills_going_on`]: no lane asks its quad)
-            if self.quad_live_on.insert(v) {
-                LIVE_QUADS.with(|n| n.set([n.get()[0], n.get()[1] + 1]));
-            }
-            return Ok(t);
-        }
         let whole = self.quad_whole.get_or_insert_with(|| quad_blocks(self.x.st));
         let live = self.x.st.masks.get(&v).copied();
         let (true, Some(live)) = (whole.as_ref().is_some_and(|w| w[self.cur_ir]), live) else {
@@ -11570,15 +11408,6 @@ impl<'a> Lower<'a> {
             let void = self.s.t.void;
             self.s.op(self.cur, "barrier", Attr::NoDuplicate, void, 80, &[mode]);
         }
-        // AMD BVH structure builder atomic ordering (VIctory-Belobug-AMD 72e748ea /
-        // Darner builder_fences): the leaf and node writes before an atomic are
-        // visible across thread groups. AMD only.
-        if (name.starts_with("buffer_atomic") || name.starts_with("global_atomic"))
-            && crate::spill::is_spilled(self.x.native)
-            && bvh_fences_enabled()
-        {
-            self.memory_fence();
-        }
         if let Some(live) = live {
             let r = match &inst.fields {
                 Fields::Image { .. } if name.starts_with("image_bvh") => {
@@ -11737,13 +11566,6 @@ impl<'a> Lower<'a> {
             }
         }
         Ok(())
-    }
-
-    /// A device memory (UAV) fence, without a wait.
-    fn memory_fence(&mut self) {
-        let mode = self.s.m.i32(2);
-        let void = self.s.t.void;
-        self.s.op(self.cur, "barrier", Attr::NoDuplicate, void, 80, &[mode]);
     }
 
     /// The two host waves of a console wave meet (a group barrier with a shared-memory
@@ -12629,15 +12451,13 @@ impl<'a> Lower<'a> {
         // BatchCullPreSkinnedMeshlets, BatchCullBatchCSMeshlets) reads its
         // batch records, mesh headers and instance transforms this way, so
         // it passed no meshlet and every indirect mesh draw ran empty.
-        // A Radeon texture or missing slot must skip both loads and take
-        // the zero value through both joins. Only a real CBV runs the second.
         let picked = match kind {
             None => self.slot_stride(src)?,
             Some(_) => None,
         };
         if let Some(stride) = picked {
             let zero = self.s.m.i32(0);
-            let (is_buffer, cbv) = heap_load_kind(&mut self.s, self.cur, stride, host_is_amd());
+            let is_buffer = self.s.m.cmp(self.cur, pred::NE, stride, zero);
             let at = self.begin_guarded(Some(is_buffer));
             let h = self.handle(site, src, false, (11, 0))?;
             // The bytes the host's raw view begins early by (`view_shift_bounded`).
@@ -12648,7 +12468,7 @@ impl<'a> Lower<'a> {
                 .map(|x| (x, zero))
                 .collect();
             let raw = self.end_guarded(at, &raw);
-            let is_cbv = self.s.m.cmp(self.cur, pred::EQ, stride, cbv);
+            let is_cbv = self.s.m.cmp(self.cur, pred::EQ, stride, zero);
             let at = self.begin_guarded(Some(is_cbv));
             let h = self.handle(site, src, false, (13, 0x1_0000))?;
             let mut both = Vec::new();
@@ -12976,8 +12796,7 @@ impl<'a> Lower<'a> {
             return Ok(());
         }
         // Measured: the entry is a view of the host's with a size.
-        // Use a dedicated non-uniform handle so AMD's `amdxc64` never merges
-        // `getDimensions` with a uniform load handle (null read at 0x8, +0x861b9f).
+        // `getDimensions` takes a non-uniform handle of its own ([`Self::size_view_handle`]).
         self.note_slot(&src);
         let h = self.size_view_handle(site, &src, props, image.is_none())?;
         let c = self.cur;
@@ -13439,8 +13258,8 @@ impl<'a> Lower<'a> {
     }
 
     /// A dedicated non-uniform handle for `dx.op.getDimensions` on a loaded
-    /// descriptor view. AMD's `amdxc64` crashes (`+0x861b9f`, null read at 0x8)
-    /// when `getDimensions` shares a uniform heap handle with buffer loads.
+    /// descriptor view: some host compilers crash when `getDimensions` shares a uniform
+    /// heap handle with buffer loads.
     fn size_view_handle(
         &mut self,
         site: Site,
@@ -13449,8 +13268,7 @@ impl<'a> Lower<'a> {
         buffer: bool,
     ) -> Result<V, Why> {
         // As larp has it: a buffer's size query only, and not one of a waterfall loop's
-        // loads. With every loaded view's size query on a handle of its own, `amdxc64`
-        // crashed compiling the ray tracing resolve programs (`+0xe8f875`, RX 7900 XTX).
+        // loads.
         // (`LARP_NV_UNIFORM_SIZE_VIEW`: NVIDIA's compiler takes the shared uniform handle, one
         // descriptor fetch kept in uniform registers, [`size_views_share_the_loads_handle`])
         if !buffer || self.x.res.waterfall.loads.contains(&site) || size_views_share_the_loads_handle() {
@@ -14290,18 +14108,8 @@ impl<'a> Lower<'a> {
                                 (allow_raw && (store || atomic || is_load) && stride_ok).then_some((11u8, 0u32))
                             } else if format.is_none() && !*offen && *offset == 0 && !atomic {
                                 let d16 = name.contains("_format_d16_");
-                                let scalar_uint = !d16
-                                    && used.is_some_and(|u| {
-                                        u.kind == ResourceType::Uav
-                                            && super::by_hash::current_lowering().uint_buffer
-                                                == Some((u.user_data, u.table_offset_dwords))
-                                            && self
-                                                .table_place(src)
-                                                .is_some_and(|(_, dword)| dword == u.table_offset_dwords)
-                                    });
                                 if (store || is_load)
                                     && !d16
-                                    && !scalar_uint
                                     && self.half_place(src, inst).is_none()
                                 {
                                     Some((10u8, 0x409))
@@ -18219,13 +18027,8 @@ impl<'a> Lower<'a> {
                 let (off, width) = (k(self, 0), k(self, 24));
                 let a = self.bfe(a, off, width, signed);
                 let b = self.bfe(b, off, width, signed);
-                if plain_ints_enabled() {
-                    let m = self.s.m.bin(c, Bin::Mul, a, b);
-                    self.s.m.bin(c, Bin::Add, m, d)
-                } else {
-                    let opcode = if signed { 48 } else { 49 };
-                    self.s.op(c, "tertiary.i32", Attr::ReadNone, self.s.t.i32, opcode, &[a, b, d])
-                }
+                let opcode = if signed { 48 } else { 49 };
+                self.s.op(c, "tertiary.i32", Attr::ReadNone, self.s.t.i32, opcode, &[a, b, d])
             }
             "v_min3_i32" | "v_max3_i32" | "v_min3_u32" | "v_max3_u32" | "v_med3_i32"
             | "v_med3_u32" => {
@@ -18537,9 +18340,8 @@ impl<'a> Lower<'a> {
                 };
                 if op == "lg" {
                     // Ordered and not equal, false for a NaN, as `olt | ogt`.
-                    // `fcmp one` means the same, but the AMD D3D12 driver
-                    // runs it as unordered (true for a NaN) where NVIDIA
-                    // and WARP do not; olt and ogt agree on all three.
+                    // `fcmp one` means the same, but not every D3D12 driver
+                    // runs it as ordered; olt and ogt agree on all.
                     let lt = self.s.m.cmp(c, pred::OLT, a, b);
                     let gt = self.s.m.cmp(c, pred::OGT, a, b);
                     self.s.m.bin(c, Bin::Or, lt, gt)
@@ -19922,13 +19724,12 @@ impl<'a> Lower<'a> {
     /// loaded channels are consumed exclusively as integer values.
     ///
     /// Declaring integer textures (`R32_UINT`, `R16_UINT`, `R8_UINT`, ...) with
-    /// `ElementType::F32` (`0x409`) and `textureLoad.f32` compiles under Vulkan
-    /// (`vkd3d-proton`) to `OpTypeImage %float` + `OpImageFetch %v4float` against
-    /// a `VK_FORMAT_*_UINT` view (`VUID-vkCmdDraw-None-08611`), corrupting
-    /// integer texel reads such as local-light shadow masks and tiled light
-    /// grids. When every use of the loaded value(s) is integer-only (after
-    /// following type-neutral moves/selects/bitwise ops), lower the load with
-    /// `ElementType::U32` (`0x405`) and `textureLoad.i32` instead.
+    /// `ElementType::F32` (`0x409`) and `textureLoad.f32` reads them as floats,
+    /// which D3D12 leaves undefined: integer texel reads such as local-light
+    /// shadow masks and tiled light grids can come out corrupt. When every use of
+    /// the loaded value(s) is integer-only (after following type-neutral
+    /// moves/selects/bitwise ops), lower the load with `ElementType::U32`
+    /// (`0x405`) and `textureLoad.i32` instead.
     fn image_load_read_as_int(&self, inst: &Inst) -> bool {
         let Fields::Image {
             data: Operand::Vector { reg, .. },
@@ -20162,11 +19963,6 @@ impl<'a> Lower<'a> {
             .copied()
             .ok_or("an untracked buffer")?;
         let used = self.used_kind(src);
-        let scalar_uint = typed && !d16 && used.is_some_and(|u| {
-            u.kind == ResourceType::Uav
-                && super::by_hash::current_lowering().uint_buffer == Some((u.user_data, u.table_offset_dwords))
-                && self.table_place(src).is_some_and(|(_, dword)| dword == u.table_offset_dwords)
-        });
         // Sixteen bits a channel through a view loaded from a fixed place of
         // a table, where every access through that place moves halves: the
         // bits go as they are, as unsigned integers through an unsigned
@@ -20305,17 +20101,6 @@ impl<'a> Lower<'a> {
                 self.shifted(off, shift)
             };
         }
-        // Guard the descriptor access itself, including a straddling
-        // 16-bit read. A select after the load would still issue the read.
-        // Known resources, typed views, stores and atomics keep their paths.
-        let load_guard = if raw_handle && !uav && used.is_none()
-            && let Some(stride) = heap_stride
-            && host_is_amd()
-        {
-            Some(raw_heap_load_guard(&mut self.s, self.cur, stride, guard))
-        } else {
-            None
-        };
         if let Some((bits, signed)) = narrow {
             // Below a dword: raw buffers are read and written in dwords on
             // 4 bytes, so the dword that holds the value is read and
@@ -20327,7 +20112,6 @@ impl<'a> Lower<'a> {
                 None => off,
                 Some(_) => return Err("a byte or 16-bit buffer access by index"),
             };
-            let at = self.begin_guarded(load_guard);
             let c = self.cur;
             let h = self.handle(site, src, false, (11 | u, 0))?;
             let k3 = self.s.m.i32(3);
@@ -20368,9 +20152,6 @@ impl<'a> Lower<'a> {
                     let up = self.s.m.i32(32 - bits);
                     x = self.s.m.bin(c, Bin::Shl, x, up);
                     x = self.s.m.bin(c, Bin::AShr, x, up);
-                }
-                if at.is_some() {
-                    x = self.end_guarded(at, &[(x, zero)])[0];
                 }
                 let Some(Operand::Vector { reg, .. }) = *data else {
                     return Err("a buffer result");
@@ -20516,13 +20297,7 @@ impl<'a> Lower<'a> {
                 if count != 4 || *offen || *offset != 0 {
                     return Err("a typed buffer store of some channels or at an offset");
                 }
-                if scalar_uint {
-                    // DXIL requires a full typed-store mask even for a scalar UAV.
-                    args.push(self.handle(site, src, false, (10 | u, 0x105))?);
-                    args.extend([index.unwrap_or(self.s.m.i32(0)), iu]);
-                    args.extend(vals);
-                    (69, "bufferStore.i32")
-                } else if let Some(place) = half {
+                if let Some(place) = half {
                     // Four unsigned integers.
                     self.half_views.insert(place);
                     self.half_accesses += 1;
@@ -20564,25 +20339,16 @@ impl<'a> Lower<'a> {
             if index.is_some() {
                 return Err("a typed-format load by index");
             }
-            let at = self.begin_guarded(load_guard);
             let h = self.handle(site, src, false, (11 | u, 0))?;
             let Some(Operand::Vector { reg, .. }) = *data else {
                 return Err("a buffer result");
             };
-            let mut values = self.format_load(h, off, f, count, d16)?;
-            if at.is_some() {
-                // Join after conversion so even the implicit alpha of a
-                // short format is zero when the slot is invalid.
-                let zero = self.s.m.i32(0);
-                let channels: Vec<_> = values.into_iter().map(|v| (v, zero)).collect();
-                values = self.end_guarded(at, &channels);
-            }
+            let values = self.format_load(h, off, f, count, d16)?;
             for (k, x) in values.into_iter().enumerate() {
                 self.write(inst, Reg::V(reg + k as u8), x, guard);
             }
             return Ok(());
         }
-        let at = self.begin_guarded(load_guard);
         let c = self.cur;
         let r = if typed {
             if *offen || matches!(off, V::Inst(_)) || *offset != 0 {
@@ -20592,13 +20358,10 @@ impl<'a> Lower<'a> {
                 self.s.flags |= flags::TYPED_UAV_LOADS;
             }
             let index = index.unwrap_or(self.s.m.i32(0));
-            if scalar_uint || halves {
-                if let Some(place) = half {
-                    self.half_views.insert(place);
-                    self.half_accesses += 1;
-                }
-                let kind = if scalar_uint { 0x105 } else { 0x405 };
-                let h = self.handle(site, src, false, (10 | u, kind))?;
+            if let Some(place) = half {
+                self.half_views.insert(place);
+                self.half_accesses += 1;
+                let h = self.handle(site, src, false, (10 | u, 0x405))?;
                 let i32t = self.s.t.i32;
                 let ret = self.s.m.named_struct("dx.types.ResRet.i32", vec![i32t; 5]);
                 self.s.op(c, "bufferLoad.i32", Attr::ReadOnly, ret, 68, &[h, index, iu])
@@ -20634,18 +20397,6 @@ impl<'a> Lower<'a> {
         let Some(Operand::Vector { reg, .. }) = *data else {
             return Err("a buffer result");
         };
-        if at.is_some() {
-            let zero = self.s.m.i32(0);
-            let mut values = Vec::with_capacity(count as usize);
-            for k in 0..count {
-                let x = self.s.m.extract(c, r, k);
-                values.push((self.as_int(x), zero));
-            }
-            for (k, x) in self.end_guarded(at, &values).into_iter().enumerate() {
-                self.write(inst, Reg::V(reg + k as u8), x, guard);
-            }
-            return Ok(());
-        }
         if d16 {
             // Two f16 channels per VGPR (an odd last high half 0); moving
             // halves (`halves`), the 16 bits of each as they are.
@@ -20675,7 +20426,7 @@ impl<'a> Lower<'a> {
         }
         for k in 0..count {
             let x = self.s.m.extract(c, r, k);
-            let x = if scalar_uint || halves { x } else { self.as_int(x) };
+            let x = if halves { x } else { self.as_int(x) };
             self.write(inst, Reg::V(reg + k as u8), x, guard);
         }
         Ok(())
@@ -21179,8 +20930,8 @@ impl<'a> Lower<'a> {
                 // A back edge is taken only below the iteration limit.
                 let back =
                     |l: &Self, to: usize| l.counters.contains_key(&to) && l.rpo[to] <= l.rpo[b];
-                // (No `xor` of a compare: a loop exit testing one hung the
-                // AMD driver.)
+                // (No `xor` of a compare: a loop exit testing one hung a host
+                // driver.)
                 let cond = if back(self, taken) {
                     let ok = self.count_iteration(taken, pred::IULT);
                     self.s.m.bin(self.cur, Bin::And, cond, ok)
@@ -22309,7 +22060,7 @@ mod visual_tests {
         let StageIo::Cs(cs) = &mut native.io else { unreachable!() };
         cs.threads = [128, 1, 1];
         let met = ir::reconverge_entry_barrier(&program(&native)).unwrap();
-        with_forced_wave32(|| {
+        crate::with_translation_setting(&TEST_HOST_WAVE32, Some(true), || {
             let original = emit_program(&native, &program(&native));
             assert_eq!(original, emit_program(&native, &met));
             assert!(dxil_names(&original).iter().any(|n| n == "dx.op.barrier"));
@@ -22337,7 +22088,8 @@ mod visual_tests {
         let wide = escaping_execz_branches(&p, &st);
         assert_eq!(wide, HashSet::from([0]));
         assert!(!unsafe_scalar_widening(&p, &wide));
-        let names = with_forced_wave32(|| dxil_names(&checked_dxil(&native)));
+        let names =
+            crate::with_translation_setting(&TEST_HOST_WAVE32, Some(true), || dxil_names(&checked_dxil(&native)));
         assert!(names.iter().any(|n| n == "dx.op.waveAnyTrue"), "{names:?}");
         p.blocks.last_mut().unwrap().exit = Exit::Jump(0);
         assert!(unsafe_scalar_widening(&p, &wide));
@@ -23566,7 +23318,6 @@ mod finite_math_tests {
     fn emitted(hash: u64, body: &[u32]) -> Vec<String> {
         let _hash = enter_hash(hash);
         let mut dxil = emit_image_load_cs(body);
-        #[cfg(windows)]
         if let Some(path) = crate::emit::validator::Validator::default_path()
             && let Ok(mut v) = crate::emit::validator::Validator::load(Some(&path))
         {
@@ -24704,9 +24455,6 @@ mod w1_h4_lowering_tests {
 
     #[test]
     fn bfe_signed_tail_and_full_width_fold_directly() {
-        if plain_ints_enabled() {
-            return;
-        }
         let cs = StageIo::Cs(ComputeIo { rsrc2: 0, threads: [32, 1, 1] });
         with_lower(dummy_native(cs, false), empty_prog(false), |mut l| {
             let ptr = l.s.m.global("g", l.s.t.i32, 3);

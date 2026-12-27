@@ -981,14 +981,11 @@ pub(super) fn written(epoch: u64, n: usize) {
 }
 
 fn drain() {
-    #[cfg(target_arch = "x86_64")]
     // SAFETY: `SFENCE` only orders the CPU's own stores; no memory is
     // touched.
     unsafe {
         std::arch::x86_64::_mm_sfence()
     };
-    #[cfg(not(target_arch = "x86_64"))]
-    std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Submission `number` is past its last take of the feed's copies, under the

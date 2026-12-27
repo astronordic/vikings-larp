@@ -272,18 +272,13 @@ pub fn set_device_adapter(luid: windows::Win32::Foundation::LUID) {
         ARCH.store(Arch::Other.to_u8(), Ordering::Release);
         return;
     };
-    let detected = if desc.VendorId == 0x10DE {
-        let len = desc
-            .Description
-            .iter()
-            .position(|&c| c == 0)
-            .unwrap_or(desc.Description.len());
-        let name = String::from_utf16_lossy(&desc.Description[..len]);
-        classify_adapter_description(&name)
-    } else {
-        Arch::Other
-    };
-    ARCH.store(detected.to_u8(), Ordering::Release);
+    let len = desc
+        .Description
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(desc.Description.len());
+    let name = String::from_utf16_lossy(&desc.Description[..len]);
+    ARCH.store(classify_adapter_description(&name).to_u8(), Ordering::Release);
 }
 
 /// Detected NVIDIA GPU architecture, cached in an overridable atomic via DXGI enumeration.
@@ -1479,10 +1474,6 @@ mod tests {
         assert_eq!(
             classify_adapter_description("NVIDIA TITAN RTX"),
             Arch::AmpereTuring
-        );
-        assert_eq!(
-            classify_adapter_description("AMD Radeon RX 7900 XTX"),
-            Arch::Other
         );
         assert_eq!(
             classify_adapter_description("Microsoft Basic Display Adapter"),

@@ -221,7 +221,7 @@ PSOutput main(PSInput i)
     const uint id_nrm  = tex_ids.Load(min(mat + 8u, ids_lim) + sh_ids);
 
     // The material is draw-uniform. Keep heap reads uniform across surviving
-    // quads on RDNA 2 and keep malformed IDs out of the host's reserved slots.
+    // quads and keep malformed IDs out of the host's reserved slots.
     Texture2D<float4> tex_alb  = ResourceDescriptorHeap[min(WaveReadLaneFirst(id_alb & TITLE_INDEX_MASK), TITLE_LIMIT)];
     Texture2D<float4> tex_spec = ResourceDescriptorHeap[min(WaveReadLaneFirst(id_spec & TITLE_INDEX_MASK), TITLE_LIMIT)];
     Texture2D<float4> tex_nrm  = ResourceDescriptorHeap[min(WaveReadLaneFirst(id_nrm & TITLE_INDEX_MASK), TITLE_LIMIT)];

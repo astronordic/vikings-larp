@@ -1394,7 +1394,6 @@ pub(crate) fn stand_prefetch() -> bool {
 
 /// The same indexed entries as the quick path, without making a page or
 /// following an entry's revocable view pointer. Frame sets have no entry.
-#[cfg(target_arch = "x86_64")]
 #[inline]
 pub(crate) fn prefetch_entry(r: &Record) {
     use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
@@ -4006,7 +4005,6 @@ pub(super) mod tests {
         true
     }
 
-    #[cfg(target_arch = "x86_64")]
     #[test]
     fn prefetch_skips_missing_pages_and_out_of_range_indices() {
         if run_isolated_with("descriptor::stage::tests::prefetch_skips_missing_pages_and_out_of_range_indices", |_| {}) {

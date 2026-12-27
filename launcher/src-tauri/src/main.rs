@@ -1,5 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+compile_error!("vikings-larp runs only on 64-bit Windows with an x86-64 processor");
+
 mod bindings;
 mod budget;
 mod config;
@@ -11,7 +14,6 @@ mod hardware;
 mod migrate;
 mod mods;
 mod pcsetup;
-#[cfg(windows)]
 mod platform {
     pub(crate) mod windows;
     pub(crate) use windows::{close, dll_search, reopen, restarted};
@@ -602,7 +604,6 @@ fn portable_mode_requires_a_marker_file_or_config() {
     assert!(!portable_directory(tmp.path()));
 }
 
-#[cfg(windows)]
 #[test]
 fn portable_marker_accepts_mixed_case_on_windows() {
     let tmp = tempfile::tempdir().unwrap();
@@ -629,7 +630,6 @@ fn portable_defaults_use_the_launcher_directory() {
 /// Hides the window while the game runs on. Starting the launcher again brings it back.
 fn hide(window: &tauri::Window, state: &Launcher) {
     let _ = window.hide();
-    #[cfg(windows)]
     if let Some(reopen) = platform::reopen::Reopen::listen(&state.base) {
         let (window, runner) = (window.clone(), state.runner.clone());
         std::thread::spawn(move || {
@@ -697,7 +697,6 @@ fn open(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Err
     } else {
         app.path().app_config_dir()?
     };
-    #[cfg(windows)]
     if platform::reopen::ask(&base) {
         std::process::exit(0);
     }
@@ -729,7 +728,6 @@ fn open(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Err
 }
 
 fn main() {
-    #[cfg(windows)]
     platform::dll_search::restrict();
     std::hint::black_box(BUILD_ID);
     tauri::Builder::default()

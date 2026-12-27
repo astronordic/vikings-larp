@@ -54,7 +54,7 @@ fn subdir(root: &Path, sub: &str) -> Result<PathBuf> {
 
 /// `<name>` beside the running executable when that folder already exists
 /// (a portable install keeps `data` and `cache` there), else
-/// `%LOCALAPPDATA%/vikings-larp/<name>` (elsewhere the XDG or home cache).
+/// `%LOCALAPPDATA%/vikings-larp/<name>`.
 fn default_dir(name: &str) -> Result<PathBuf> {
     let exe = std::env::current_exe().ok();
     if let Some(dir) = exe
@@ -69,11 +69,9 @@ fn default_dir(name: &str) -> Result<PathBuf> {
 
 fn default_dir_from(name: &str, var: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf> {
     // An empty base would put user data in the current working directory.
-    let var = |key| var(key).filter(|value| !value.is_empty());
     let base = var("LOCALAPPDATA")
-        .or_else(|| var("XDG_CACHE_HOME"))
+        .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .or_else(|| var("HOME").map(|home| PathBuf::from(home).join(".cache")))
         .context("cannot determine a user directory; set LARP_CACHE_DIR and LARP_DATA_DIR")?;
     Ok(base.join(APP_DIR).join(name))
 }
@@ -101,48 +99,15 @@ mod tests {
     }
 
     #[test]
-    fn the_default_directory_is_the_first_base_that_is_set() {
-        let all = [
-            ("HOME", "/home/u"),
-            ("XDG_CACHE_HOME", "/xdg"),
-            ("LOCALAPPDATA", "/local"),
-        ];
+    fn the_default_directory_is_in_the_local_application_data() {
         assert_eq!(
-            dir(&all).unwrap(),
+            dir(&[("LOCALAPPDATA", "/local")]).unwrap(),
             Path::new("/local").join("vikings-larp").join("cache")
         );
-        assert_eq!(
-            dir(&all[..2]).unwrap(),
-            Path::new("/xdg").join("vikings-larp").join("cache")
-        );
-        assert_eq!(
-            dir(&all[..1]).unwrap(),
-            Path::new("/home/u")
-                .join(".cache")
-                .join("vikings-larp")
-                .join("cache")
-        );
         assert_eq!(dir(&[]), None);
-    }
-
-    #[test]
-    fn an_empty_base_is_read_as_unset() {
         // An empty value would otherwise make the directory relative to
         // wherever the program was started.
-        assert_eq!(
-            dir(&[
-                ("LOCALAPPDATA", ""),
-                ("XDG_CACHE_HOME", ""),
-                ("HOME", "/home/u")
-            ])
-            .unwrap(),
-            Path::new("/home/u")
-                .join(".cache")
-                .join("vikings-larp")
-                .join("cache")
-        );
-        assert_eq!(dir(&[("XDG_CACHE_HOME", "")]), None);
-        assert_eq!(dir(&[("HOME", "")]), None);
+        assert_eq!(dir(&[("LOCALAPPDATA", "")]), None);
     }
 
     #[test]

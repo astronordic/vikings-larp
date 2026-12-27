@@ -5,62 +5,9 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const ENV: &str = "LARP_FRAME_CAP";
-
-// Only the local FSR worker spaces a generated/real pair. Streamline
-// schedules its own presents and must never enter this wait. Bound the
-// HIGHEST-priority tail even when a legacy setting asks for milliseconds.
-pub(crate) const MAX_FG_SPIN: Duration = Duration::from_micros(500);
-
-pub(crate) fn fg_wait_parts(remaining: Duration, requested: Duration) -> (Duration, Duration) {
-    let spin = remaining.min(requested).min(MAX_FG_SPIN);
-    (remaining - spin, spin)
-}
-
-/// The frame times a generator is told, in milliseconds: shorter ones are held to the low end, and a gap past the
-/// high end (a loading screen, a pause, a window drag) starts the estimate anew rather than counting as a frame.
-pub(crate) const FRAME_TIME_MS: std::ops::RangeInclusive<f32> = 1.0..=250.0;
-/// The share of a new frame time taken into the estimate (one eighth: about the last eight frames).
-const FRAME_TIME_WEIGHT: f32 = 0.125;
-/// A frame time counts no further than this factor from the estimate. One 40 ms streaming hitch at a steady 26 ms
-/// moves the estimate by under 1 ms (not the 1.75 ms an unclamped eighth would), so the generated frames that pace
-/// off it keep their cadence; a lasting change of rate still moves it by up to about 3% a frame (settled in some thirty frames).
-const FRAME_TIME_SPREAD: f32 = 1.25;
-
-/// A smoothed frame time that a single long or short frame cannot throw off, for a generator that paces its frames
-/// off the title's rate (XeSS FG's `frameRenderTime`, [`crate::xefg`]).
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct FrameTime {
-    last: Option<Instant>,
-    /// 0: not known yet.
-    smoothed_ms: f32,
-}
-
-impl FrameTime {
-    /// A frame begins at `now` (once a frame, at the same point of each): the smoothed time of the frames before it
-    /// in milliseconds, within [`FRAME_TIME_MS`], or 0 while not known (the first frame, the first after a gap).
-    pub(crate) fn tick(&mut self, now: Instant) -> f32 {
-        let Some(last) = self.last.replace(now) else {
-            return 0.0;
-        };
-        let ms = now.saturating_duration_since(last).as_secs_f32() * 1000.0;
-        if ms > *FRAME_TIME_MS.end() {
-            self.smoothed_ms = 0.0;
-            return 0.0;
-        }
-        let ms = ms.max(*FRAME_TIME_MS.start());
-        self.smoothed_ms = if self.smoothed_ms == 0.0 { ms } else { smooth_frame_time(self.smoothed_ms, ms) };
-        self.smoothed_ms
-    }
-}
-
-/// `estimate` moved toward `sample`, the sample first held within [`FRAME_TIME_SPREAD`] of the estimate.
-fn smooth_frame_time(estimate: f32, sample: f32) -> f32 {
-    let held = sample.clamp(estimate / FRAME_TIME_SPREAD, estimate * FRAME_TIME_SPREAD);
-    (estimate + FRAME_TIME_WEIGHT * (held - estimate)).clamp(*FRAME_TIME_MS.start(), *FRAME_TIME_MS.end())
-}
 
 const MIN_SHOWN_MILLIHZ: u32 = 10_000;
 const MAX_SHOWN_MILLIHZ: u32 = 1_000_000;
@@ -244,7 +191,6 @@ pub fn resolve_cap(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OwnerInputs {
     pub resolved: bool,
-    pub vendor_pacer: bool,
     pub dynamic_target: bool,
     pub reflex_can_limit: bool,
     pub title_interval_ns: u64,
@@ -254,7 +200,7 @@ pub struct OwnerInputs {
 pub const UNLIMITED_TITLE_NS: u64 = 1_000_000;
 
 pub fn choose_owner(i: OwnerInputs) -> Owner {
-    if !i.resolved || i.vendor_pacer || i.dynamic_target {
+    if !i.resolved || i.dynamic_target {
         Owner::Off
     } else if i.title_interval_ns >= i.cap_interval_ns {
         Owner::Title
@@ -298,7 +244,6 @@ pub struct Observed {
     pub refresh: Option<Refresh>,
     pub requested_generated: u32,
     pub confirmed_generated: u32,
-    pub vendor_pacer: bool,
     pub dynamic_target: bool,
     pub reflex_can_limit: bool,
     pub title_interval_ns: u64,
@@ -313,7 +258,6 @@ pub fn plan(request: CapRequest, seen: Observed, epoch: u64, policy: CapPolicy) 
     let resolved = resolve_cap(request, seen.refresh, effective_m, policy);
     let owner = choose_owner(OwnerInputs {
         resolved: resolved.is_ok(),
-        vendor_pacer: seen.vendor_pacer,
         dynamic_target: seen.dynamic_target,
         reflex_can_limit: seen.reflex_can_limit,
         title_interval_ns: seen.title_interval_ns,
@@ -505,7 +449,7 @@ pub(crate) fn say_plan(request: CapRequest, names: Names, p: &CapPlan) {
 /// Evaluates `LARP_FRAME_CAP` against the current exact/estimated display
 /// refresh rate and updates Reflex's frame limit when Reflex owns pacing.
 /// Zero-cost no-op when `LARP_FRAME_CAP` is off.
-pub(crate) fn update_frame_cap(generated_each: u32, vendor_pacer: bool, title_interval_ns: u64) {
+pub(crate) fn update_frame_cap(generated_each: u32, title_interval_ns: u64) {
     let req = request();
     if req == CapRequest::Off {
         return;
@@ -515,7 +459,6 @@ pub(crate) fn update_frame_cap(generated_each: u32, vendor_pacer: bool, title_in
         refresh: refresh(),
         requested_generated: generated_each,
         confirmed_generated: generated_each,
-        vendor_pacer,
         dynamic_target: false,
         reflex_can_limit: true,
         title_interval_ns,
@@ -1021,32 +964,6 @@ pub(crate) mod testing {
 mod tests {
     use super::*;
 
-    #[test]
-    fn fg_wait_caps_the_tail_and_preserves_the_deadline() {
-        let us = Duration::from_micros;
-        for remaining in [0, 1, 499, 500, 501, 8_333, 50_000] {
-            for requested in [0, 100, 500, 750, 3000, u64::MAX] {
-                let (sleep, spin) = fg_wait_parts(us(remaining), us(requested));
-                assert_eq!(sleep + spin, us(remaining));
-                assert_eq!(spin, us(remaining.min(requested).min(500)));
-            }
-        }
-    }
-
-    #[test]
-    fn dlss_2x_vendor_pacing_never_arms_a_second_limiter() {
-        for reflex in [true, false] {
-            for title_ns in [UNLIMITED_TITLE_NS, 16_666_667, 33_333_334] {
-                let mut seen = seen(1, 1, reflex, title_ns);
-                seen.vendor_pacer = true;
-                let p = plan(CapRequest::Auto, seen, 1, CapPolicy::default());
-                assert_eq!(p.resolved.unwrap().multiplier, 2);
-                assert_eq!(p.owner, Owner::Off);
-                assert_eq!((p.reflex_interval_us(), p.clock_override()), (0, None));
-            }
-        }
-    }
-
     fn auto(hz: Refresh, m: u32) -> Resolved {
         resolve_cap(CapRequest::Auto, Some(hz), m, CapPolicy::default()).unwrap()
     }
@@ -1249,7 +1166,6 @@ mod tests {
             refresh: Some(Refresh::hz(240)),
             requested_generated: requested,
             confirmed_generated: confirmed,
-            vendor_pacer: false,
             dynamic_target: false,
             reflex_can_limit: reflex,
             title_interval_ns: title_ns,
@@ -1302,55 +1218,51 @@ mod tests {
     #[test]
     fn exactly_one_owner_paces_and_reflex_and_the_clock_never_both_hold_an_interval() {
         for resolved in [false, true] {
-            for vendor_pacer in [false, true] {
-                for dynamic_target in [false, true] {
-                    for reflex_can_limit in [false, true] {
-                        for title_interval_ns in [0, 1_000_000, 13_513_513, 13_514_000, 16_666_667]
-                        {
-                            let i = OwnerInputs {
-                                resolved,
-                                vendor_pacer,
-                                dynamic_target,
-                                reflex_can_limit,
-                                title_interval_ns,
-                                cap_interval_ns: 13_513_514,
-                            };
-                            let owner = choose_owner(i);
-                            let p = CapPlan {
-                                epoch: 1,
-                                requested_m: 3,
-                                effective_m: 3,
-                                refresh: Some(Refresh::hz(240)),
-                                resolved: if resolved {
-                                    Ok(auto(Refresh::hz(240), 3))
-                                } else {
-                                    Err(Unresolved::NoRefresh)
-                                },
-                                owner,
-                            };
-                            assert!(
-                                !(p.reflex_interval_us() != 0 && p.clock_override().is_some()),
-                                "{i:?}"
-                            );
-                            if !resolved || vendor_pacer || dynamic_target {
-                                assert_eq!(owner, Owner::Off);
-                            } else if title_interval_ns >= 13_513_514 {
-                                assert_eq!(
-                                    owner,
-                                    Owner::Title,
-                                    "a stricter title cap stays the sole owner"
-                                );
-                            } else if reflex_can_limit && title_interval_ns <= UNLIMITED_TITLE_NS {
-                                assert_eq!(
-                                    (owner, p.reflex_interval_us()),
-                                    (Owner::Reflex, 13_514)
-                                );
+            for dynamic_target in [false, true] {
+                for reflex_can_limit in [false, true] {
+                    for title_interval_ns in [0, 1_000_000, 13_513_513, 13_514_000, 16_666_667] {
+                        let i = OwnerInputs {
+                            resolved,
+                            dynamic_target,
+                            reflex_can_limit,
+                            title_interval_ns,
+                            cap_interval_ns: 13_513_514,
+                        };
+                        let owner = choose_owner(i);
+                        let p = CapPlan {
+                            epoch: 1,
+                            requested_m: 3,
+                            effective_m: 3,
+                            refresh: Some(Refresh::hz(240)),
+                            resolved: if resolved {
+                                Ok(auto(Refresh::hz(240), 3))
                             } else {
-                                assert_eq!(
-                                    (owner, p.clock_override()),
-                                    (Owner::FallbackClock, Some(Duration::from_nanos(13_513_514)))
-                                );
-                            }
+                                Err(Unresolved::NoRefresh)
+                            },
+                            owner,
+                        };
+                        assert!(
+                            !(p.reflex_interval_us() != 0 && p.clock_override().is_some()),
+                            "{i:?}"
+                        );
+                        if !resolved || dynamic_target {
+                            assert_eq!(owner, Owner::Off);
+                        } else if title_interval_ns >= 13_513_514 {
+                            assert_eq!(
+                                owner,
+                                Owner::Title,
+                                "a stricter title cap stays the sole owner"
+                            );
+                        } else if reflex_can_limit && title_interval_ns <= UNLIMITED_TITLE_NS {
+                            assert_eq!(
+                                (owner, p.reflex_interval_us()),
+                                (Owner::Reflex, 13_514)
+                            );
+                        } else {
+                            assert_eq!(
+                                (owner, p.clock_override()),
+                                (Owner::FallbackClock, Some(Duration::from_nanos(13_513_514)))
+                            );
                         }
                     }
                 }
@@ -1543,51 +1455,6 @@ mod tests {
             CapPolicy::default(),
         );
         assert_eq!(dynamic.owner, Owner::Off);
-    }
-
-    #[test]
-    fn the_frame_time_shrugs_off_one_hitch_and_follows_a_lasting_change() {
-        let ms = |v: f32| Duration::from_secs_f32(v / 1000.0);
-        let mut at = Instant::now();
-        let mut t = FrameTime::default();
-        // The first frame has no frame before it.
-        assert_eq!(t.tick(at), 0.0);
-        let mut step = |t: &mut FrameTime, v: f32| {
-            at += ms(v);
-            t.tick(at)
-        };
-        // A steady 38.7 FPS base (the RTX 5070 4K report): the estimate is the frame time.
-        for _ in 0..30 {
-            step(&mut t, 25.8);
-        }
-        let steady = step(&mut t, 25.8);
-        assert!((steady - 25.8).abs() < 0.01, "{steady}");
-        // One 40 ms streaming frame: under 1 ms off, and the next ten frames stay within it.
-        let hitch = step(&mut t, 40.0);
-        assert!(hitch > steady && hitch - steady < 1.0, "{hitch}");
-        for _ in 0..10 {
-            let after = step(&mut t, 25.8);
-            assert!((after - steady).abs() < 1.0, "{after}");
-        }
-        // Unclamped, the eighth of one hitch would have moved it 1.75 ms.
-        assert!(smooth_frame_time(25.8, 40.0) - 25.8 < 0.82);
-        assert!(25.8 - smooth_frame_time(25.8, 1.0) < 0.65);
-        // A lasting change of rate (to 40 ms) is followed within thirty frames.
-        let mut last = 0.0;
-        for _ in 0..30 {
-            last = step(&mut t, 40.0);
-        }
-        assert!((last - 40.0).abs() < 1.0, "{last}");
-        // A gap past 250 ms (a pause, a loading screen) is not a frame: unknown, then seeded anew.
-        assert_eq!(step(&mut t, 400.0), 0.0);
-        assert!((step(&mut t, 16.7) - 16.7).abs() < 0.01);
-        // Within range always: a frame time under 1 ms counts as 1 ms.
-        let mut fast = FrameTime::default();
-        fast.tick(at);
-        assert_eq!(fast.tick(at), *FRAME_TIME_MS.start());
-        for (estimate, sample) in [(1.0, 0.0), (250.0, 250.0), (250.0, 1e9), (1.0, f32::MAX)] {
-            assert!(FRAME_TIME_MS.contains(&smooth_frame_time(estimate, sample)), "{estimate} {sample}");
-        }
     }
 
     #[test]

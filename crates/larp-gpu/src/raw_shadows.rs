@@ -11,8 +11,8 @@
 //! targets, and the redundant blur/dilate passes after them are skipped before binding
 //! ([`Chains::skip`]): with both groups raw, ten dispatches a frame fewer and the sun's two blurs
 //! thinned to a passthrough (outside skin). Whenever it does not (off in
-//! the settings, no upscaler at all, the frames the layer upscales with DLSS SR in its place, FSR or
-//! XeSS), the programs run as before: the replacements of `shaders/replace` and all game post-passes.
+//! the settings, no upscaler at all, the frames the layer upscales with DLSS SR in its
+//! place), the programs run as before: the replacements of `shaders/replace` and all game post-passes.
 //!
 //! The game makes each of the two shadows with a chain of compute programs in one list, traces
 //! first, then dilate/copy helpers and one or two blurs ([`Group`]). Which version is right changes
@@ -24,7 +24,7 @@
 //! `pipeline::host`), but lazily, on a thread of their own, for the host pipelines bound once Ray
 //! Reconstruction has upscaled a frame ([`armed`]): until then `crate::draw` reads one relaxed atomic
 //! per compute bind and does nothing else, so a run without Ray Reconstruction (Tequila's True Native
-//! 4K, DLSS SR, FSR, XeSS) has not a pipeline, root signature, warm-manifest digest or command more. A
+//! 4K, DLSS SR) has not a pipeline, root signature, warm-manifest digest or command more. A
 //! chain goes raw only once the pipelines of its group seen so far are all made ([`Run::allowed`]).
 //!
 //! What one program leaves for the next is not the same in the two ways. So the first trace of a
@@ -195,8 +195,8 @@ fn cleans() -> bool {
 
 /// [`cleans`] in frame `now`: Ray Reconstruction upscaled the frame before (`last`), and a G-buffer
 /// was `bound` that `crate::rr::gather` will still take. The lists of a frame can be recorded before
-/// the one ahead of it is presented, so one frame more is let pass. FSR and XeSS do not say that
-/// they took over: after that `last` no longer moves.
+/// the one ahead of it is presented, so one frame more is let pass. When it stops,
+/// `last` no longer moves.
 fn goes_on(now: u64, last: u64, bound: Option<u64>, limit: u64) -> bool {
     let within = |frame: u64, limit: u64| now.saturating_sub(frame) <= limit;
     last != 0 && within(last, 2) && bound.is_some_and(|frame| within(frame, limit))

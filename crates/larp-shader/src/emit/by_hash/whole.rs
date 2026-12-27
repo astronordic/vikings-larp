@@ -265,7 +265,7 @@
     // behind the per-lane cluster loop 0x288-0x694, lost tiles on native Windows D3D12:
     // the transmission target was black in blocks of 8 x 4 tiles on
     // this program's group grid, one host wave's tiles of one list, differing from frame to
-    // frame. Under vkd3d-proton the same form lost none.
+    // frame.
     (0x1aa2_47ed_3653_b616, Rule::LocalWaves),
 
     // megafist-dragon, VODKA #468, via recompdev/tequila 94e3ef88; paired-lane route

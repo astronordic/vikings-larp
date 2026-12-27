@@ -61,7 +61,6 @@ impl Stream {
     /// sends the stream to `NUL`.
     pub(crate) fn wrote(self, result: io::Result<()>) {
         if result.is_err_and(|e| e.kind() == ErrorKind::BrokenPipe) {
-            #[cfg(windows)]
             if let Ok(nul) = std::fs::OpenOptions::new().write(true).open("NUL") {
                 self.redirect(nul);
             }
@@ -71,7 +70,6 @@ impl Stream {
     /// The standard library asks for the handle at each write, so this
     /// reaches every print of the process. The old handle stays open:
     /// another thread may be writing to it.
-    #[cfg(windows)]
     fn redirect(self, to: impl std::os::windows::io::IntoRawHandle) {
         #[link(name = "kernel32")]
         unsafe extern "system" {
@@ -87,7 +85,7 @@ impl Stream {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

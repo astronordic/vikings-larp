@@ -10,10 +10,8 @@
 
 use std::cmp::Reverse;
 use std::marker::PhantomData;
-#[cfg(windows)]
 use std::sync::Mutex;
 use std::sync::OnceLock;
-#[cfg(windows)]
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Minimum physical cores required before applying CPU-set partitioning.
@@ -31,7 +29,6 @@ const CPUSET_TYPE_INFO: u32 = 0;
 
 // Variable-size records are read as bytes using the Win64 layout. Resolve
 // optional CPU-set APIs at runtime so a missing API cannot prevent startup.
-#[cfg(windows)]
 mod win {
     pub type Handle = *mut std::ffi::c_void;
     pub const THREAD_PRIORITY_ABOVE_NORMAL: i32 = 1;
@@ -78,7 +75,6 @@ mod win {
     }
 }
 
-#[cfg(windows)]
 use win::*;
 
 /// Runtime mode controlled by `LARP_SMT_POLICY`.
@@ -457,11 +453,7 @@ impl CpuVendor {
 pub fn cpu_vendor() -> CpuVendor {
     static VENDOR: OnceLock<CpuVendor> = OnceLock::new();
     *VENDOR.get_or_init(|| {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         {
-            #[cfg(target_arch = "x86")]
-            use core::arch::x86::__cpuid;
-            #[cfg(target_arch = "x86_64")]
             use core::arch::x86_64::__cpuid;
             let leaf0 = __cpuid(0);
             let mut bytes = [0u8; 12];
@@ -469,10 +461,6 @@ pub fn cpu_vendor() -> CpuVendor {
             bytes[4..8].copy_from_slice(&leaf0.edx.to_le_bytes());
             bytes[8..12].copy_from_slice(&leaf0.ecx.to_le_bytes());
             CpuVendor::from_cpuid_vendor(&bytes)
-        }
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-        {
-            CpuVendor::Other
         }
     })
 }
@@ -530,11 +518,7 @@ pub fn is_intel_long_pause_cpu() -> bool {
             return false;
         }
         let is_hybrid = hybrid_topology().is_some_and(|t| t.is_hybrid);
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         let (leaf1_eax, leaf7_edx) = {
-            #[cfg(target_arch = "x86")]
-            use core::arch::x86::{__cpuid, __cpuid_count};
-            #[cfg(target_arch = "x86_64")]
             use core::arch::x86_64::{__cpuid, __cpuid_count};
             let max_leaf = __cpuid(0).eax;
             let l1 = if max_leaf >= 1 { __cpuid(1).eax } else { 0 };
@@ -545,8 +529,6 @@ pub fn is_intel_long_pause_cpu() -> bool {
             };
             (l1, l7)
         };
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-        let (leaf1_eax, leaf7_edx) = (0u32, 0u32);
         is_intel_hybrid_or_12th_plus(vendor, is_hybrid, leaf1_eax, leaf7_edx)
     })
 }
@@ -587,7 +569,6 @@ pub enum PlacementOutcome {
 }
 
 /// Saved thread CPU-set selection captured before installing a policy selection.
-#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum PriorCpuSet {
     /// Thread inherited the process default (`GetThreadSelectedCpuSets` returned 0 IDs).
@@ -596,7 +577,6 @@ enum PriorCpuSet {
     Explicit(Vec<u32>),
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
 struct CpuSetSelection {
     prior: PriorCpuSet,
     ids: Vec<u32>,
@@ -1313,7 +1293,6 @@ pub fn parse_cpuset_records(bytes: &[u8], primary_group: u16) -> Option<CpuSetIn
     })
 }
 
-#[cfg(windows)]
 #[derive(Default)]
 struct CriticalOwners {
     tick: Option<CriticalOwner>,
@@ -1321,14 +1300,12 @@ struct CriticalOwners {
     active_tick: u32,
 }
 
-#[cfg(windows)]
 static CRITICAL_OWNERS: Mutex<CriticalOwners> = Mutex::new(CriticalOwners {
     tick: None,
     render: None,
     active_tick: 0,
 });
 
-#[cfg(windows)]
 struct CriticalOwner {
     thread: usize,
     tid: u32,
@@ -1338,14 +1315,12 @@ struct CriticalOwner {
     retry_restore_at: Option<std::time::Instant>,
 }
 
-#[cfg(windows)]
 impl Drop for CriticalOwner {
     fn drop(&mut self) {
         close_handle(self.thread);
     }
 }
 
-#[cfg(windows)]
 impl CriticalOwner {
     fn restore(&mut self) -> bool {
         if poll_handle_signaled(self.thread) {
@@ -1383,7 +1358,6 @@ impl CriticalOwner {
     }
 }
 
-#[cfg(windows)]
 fn release_owner(owner: &mut Option<CriticalOwner>) -> bool {
     if owner.as_mut().is_some_and(|owner| !owner.restore()) {
         return false;
@@ -1392,7 +1366,6 @@ fn release_owner(owner: &mut Option<CriticalOwner>) -> bool {
     true
 }
 
-#[cfg(windows)]
 fn claim_critical_role(
     owner: &mut Option<CriticalOwner>,
     tid: u32,
@@ -1441,7 +1414,6 @@ fn claim_critical_role(
 }
 
 pub fn enter_critical_tick_thread() {
-    #[cfg(windows)]
     {
         let mode = effective_mode();
         if mode == SmtPolicyMode::Off {
@@ -1490,7 +1462,6 @@ pub fn enter_critical_tick_thread() {
 }
 
 pub fn exit_critical_tick_thread() {
-    #[cfg(windows)]
     if effective_mode() != SmtPolicyMode::Off {
         let tid = unsafe { GetCurrentThreadId() };
         let mut owners = CRITICAL_OWNERS.lock().unwrap_or_else(|e| e.into_inner());
@@ -1501,7 +1472,6 @@ pub fn exit_critical_tick_thread() {
 }
 
 pub fn enter_critical_render_thread() {
-    #[cfg(windows)]
     {
         let mode = effective_mode();
         if mode == SmtPolicyMode::Off {
@@ -1568,7 +1538,6 @@ pub fn apply_background_thread(name: &str) -> BackgroundThreadPolicy {
     }
 }
 
-#[cfg(windows)]
 struct CanonicalPolicy {
     primary_group: u16,
     hybrid: Option<HybridTopology>,
@@ -1576,7 +1545,6 @@ struct CanonicalPolicy {
     ccd: Option<CcdLayout>,
 }
 
-#[cfg(windows)]
 enum CanonicalLookup {
     Ready(&'static CanonicalPolicy),
     Unsupported,
@@ -1584,16 +1552,9 @@ enum CanonicalLookup {
 }
 
 fn raw_plan() -> Option<&'static SmtPlan> {
-    #[cfg(windows)]
-    {
-        match canonical_policy() {
-            CanonicalLookup::Ready(c) => c.plan.as_ref(),
-            CanonicalLookup::Unsupported | CanonicalLookup::TransientError => None,
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        None
+    match canonical_policy() {
+        CanonicalLookup::Ready(c) => c.plan.as_ref(),
+        CanonicalLookup::Unsupported | CanonicalLookup::TransientError => None,
     }
 }
 
@@ -1601,7 +1562,6 @@ fn raw_plan() -> Option<&'static SmtPlan> {
 /// `SetThreadSelectedCpuSets`, keeping parked processors of the mask eligible
 /// so Windows may unpark them. Never a hard affinity. Used by
 /// `LARP_CORES=no-lpe` (after larp-more-better v0.7.0, GPL-3.0-or-later).
-#[cfg(windows)]
 pub fn apply_soft_cpuset_mask_to_thread(
     thread: *mut std::ffi::c_void,
     name: &str,
@@ -1619,45 +1579,21 @@ pub fn apply_soft_cpuset_mask_to_thread(
     select_cpu_sets(canon.primary_group, thread, &lps, name, None, true).0
 }
 
-/// Non-Windows hosts have no CPU sets.
-#[cfg(not(windows))]
-pub fn apply_soft_cpuset_mask_to_thread(
-    _thread: *mut std::ffi::c_void,
-    _name: &str,
-    _mask: u64,
-) -> PlacementOutcome {
-    PlacementOutcome::Unsupported
-}
-
 /// Return the canonical discovered [`HybridTopology`] when available on Windows.
 #[must_use]
 pub fn hybrid_topology() -> Option<&'static HybridTopology> {
-    #[cfg(windows)]
-    {
-        match canonical_policy() {
-            CanonicalLookup::Ready(c) => c.hybrid.as_ref(),
-            CanonicalLookup::Unsupported | CanonicalLookup::TransientError => None,
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        None
+    match canonical_policy() {
+        CanonicalLookup::Ready(c) => c.hybrid.as_ref(),
+        CanonicalLookup::Unsupported | CanonicalLookup::TransientError => None,
     }
 }
 
 /// The discovered L3 (CCD) layout of the host's fastest cores on Windows.
 #[must_use]
 pub fn ccd_layout() -> Option<CcdLayout> {
-    #[cfg(windows)]
-    {
-        match canonical_policy() {
-            CanonicalLookup::Ready(c) => c.ccd,
-            CanonicalLookup::Unsupported | CanonicalLookup::TransientError => None,
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        None
+    match canonical_policy() {
+        CanonicalLookup::Ready(c) => c.ccd,
+        CanonicalLookup::Unsupported | CanonicalLookup::TransientError => None,
     }
 }
 
@@ -1682,7 +1618,6 @@ fn effective_mode() -> SmtPolicyMode {
     }
 }
 
-#[cfg(windows)]
 fn refresh_critical_placement(
     role: ThreadRole,
     name: &str,
@@ -1738,29 +1673,6 @@ pub fn soft_background_enabled() -> bool {
     })
 }
 
-#[cfg(not(windows))]
-fn restore_prior_cpuset(_prior: &CpuSetSelection) -> bool {
-    true
-}
-
-#[cfg(not(windows))]
-fn enter_background_priority() -> Option<i32> {
-    None
-}
-
-#[cfg(not(windows))]
-fn restore_background_priority(_prior: Option<i32>) {}
-
-#[cfg(not(windows))]
-fn apply_cpuset_platform(
-    _role: ThreadRole,
-    _name: &str,
-    _existing_prior: Option<&CpuSetSelection>,
-) -> (PlacementOutcome, Option<CpuSetSelection>) {
-    (PlacementOutcome::Unsupported, None)
-}
-
-#[cfg(windows)]
 fn canonical_policy() -> CanonicalLookup {
     static READY: OnceLock<CanonicalPolicy> = OnceLock::new();
     static UNSUPPORTED: AtomicBool = AtomicBool::new(false);
@@ -1804,20 +1716,12 @@ fn canonical_policy() -> CanonicalLookup {
     }
 }
 
-#[cfg(windows)]
 enum DiscoveryError {
     Unsupported,
     TransientError,
 }
 
-#[cfg(windows)]
 fn discover_canonical_policy() -> Result<CanonicalPolicy, DiscoveryError> {
-    let ntdll = unsafe { GetModuleHandleA(c"ntdll.dll".as_ptr().cast()) };
-    if !ntdll.is_null()
-        && unsafe { GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()) }.is_some()
-    {
-        return Err(DiscoveryError::Unsupported);
-    }
     if set_thread_selected_cpusets_fn().is_none() {
         return Err(DiscoveryError::Unsupported);
     }
@@ -1867,7 +1771,6 @@ fn discover_canonical_policy() -> Result<CanonicalPolicy, DiscoveryError> {
     })
 }
 
-#[cfg(windows)]
 fn words_as_bytes(words: &[u64], byte_len: usize) -> &[u8] {
     let cap = std::mem::size_of_val(words);
     let clamped = byte_len.min(cap);
@@ -1875,7 +1778,6 @@ fn words_as_bytes(words: &[u64], byte_len: usize) -> &[u8] {
     unsafe { std::slice::from_raw_parts(words.as_ptr() as *const u8, clamped) }
 }
 
-#[cfg(windows)]
 fn query_process_affinity_mask() -> Option<u64> {
     let process = unsafe { GetCurrentProcess() };
     let mut allowed: usize = 0;
@@ -1886,7 +1788,6 @@ fn query_process_affinity_mask() -> Option<u64> {
     Some(allowed as u64)
 }
 
-#[cfg(windows)]
 fn query_lpi_ex(
     relation: u32,
     api: unsafe extern "system" fn(u32, *mut u64, *mut u32) -> i32,
@@ -1910,7 +1811,6 @@ fn query_lpi_ex(
     Some((aligned, returned))
 }
 
-#[cfg(windows)]
 fn kernel32_proc(name: &[u8]) -> Option<usize> {
     debug_assert!(name.ends_with(b"\0"));
     let k32 = unsafe { GetModuleHandleA(c"kernel32.dll".as_ptr().cast()) };
@@ -1921,7 +1821,6 @@ fn kernel32_proc(name: &[u8]) -> Option<usize> {
     Some(proc as usize)
 }
 
-#[cfg(windows)]
 fn set_thread_selected_cpusets_fn()
 -> Option<unsafe extern "system" fn(Handle, *const u32, u32) -> i32> {
     type SetCpuSets = unsafe extern "system" fn(Handle, *const u32, u32) -> i32;
@@ -1930,7 +1829,6 @@ fn set_thread_selected_cpusets_fn()
     Some(unsafe { std::mem::transmute::<usize, SetCpuSets>(addr) })
 }
 
-#[cfg(windows)]
 fn query_thread_selected_cpusets(thread: Handle) -> Option<Vec<u32>> {
     static PROC: OnceLock<Option<usize>> = OnceLock::new();
     let addr = (*PROC.get_or_init(|| kernel32_proc(b"GetThreadSelectedCpuSets\0")))?;
@@ -1940,7 +1838,6 @@ fn query_thread_selected_cpusets(thread: Handle) -> Option<Vec<u32>> {
     })
 }
 
-#[cfg(windows)]
 fn query_process_default_cpusets(process: Handle) -> Option<Vec<u32>> {
     static PROC: OnceLock<Option<usize>> = OnceLock::new();
     let addr = (*PROC.get_or_init(|| kernel32_proc(b"GetProcessDefaultCpuSets\0")))?;
@@ -1950,10 +1847,8 @@ fn query_process_default_cpusets(process: Handle) -> Option<Vec<u32>> {
     })
 }
 
-#[cfg(windows)]
 type QueryCpuSets = unsafe extern "system" fn(Handle, *mut u32, u32, *mut u32) -> i32;
 
-#[cfg(windows)]
 fn query_cpu_sets(handle: Handle, query: QueryCpuSets) -> Option<Vec<u32>> {
     // We only support a single group. If its selection cannot be represented
     // exactly, leave it untouched instead of restoring a truncated list.
@@ -1966,14 +1861,12 @@ fn query_cpu_sets(handle: Handle, query: QueryCpuSets) -> Option<Vec<u32>> {
     Some(ids.get(..count as usize)?.to_vec())
 }
 
-#[cfg(windows)]
 enum GroupQuery {
     Single(u16),
     MultiGroup,
     ApiError,
 }
 
-#[cfg(windows)]
 fn query_primary_group(process: Handle) -> GroupQuery {
     type GetGroups = unsafe extern "system" fn(Handle, *mut u16, *mut u16) -> i32;
     let Some(addr) = kernel32_proc(b"GetProcessGroupAffinity\0") else {
@@ -1996,7 +1889,6 @@ fn query_primary_group(process: Handle) -> GroupQuery {
     }
 }
 
-#[cfg(windows)]
 fn query_thread_group_affinity(thread: Handle) -> Option<(u16, u64)> {
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
@@ -2016,7 +1908,6 @@ fn query_thread_group_affinity(thread: Handle) -> Option<(u16, u64)> {
     Some((ga.group, ga.mask as u64))
 }
 
-#[cfg(windows)]
 fn query_primary_group_cpuset_ids(primary_group: u16) -> Option<CpuSetInventory> {
     type GetCpuSets = unsafe extern "system" fn(*mut u64, u32, *mut u32, Handle, u32) -> i32;
     static PROC: OnceLock<Option<usize>> = OnceLock::new();
@@ -2043,7 +1934,6 @@ fn query_primary_group_cpuset_ids(primary_group: u16) -> Option<CpuSetInventory>
     parse_cpuset_records(words_as_bytes(&aligned, returned), primary_group)
 }
 
-#[cfg(windows)]
 fn cached_cpuset_inventory(primary_group: u16) -> Option<CpuSetInventory> {
     use std::time::{Duration, Instant};
 
@@ -2060,19 +1950,16 @@ fn cached_cpuset_inventory(primary_group: u16) -> Option<CpuSetInventory> {
     inventory
 }
 
-#[cfg(windows)]
 fn poll_handle_signaled(h: usize) -> bool {
     unsafe { WaitForSingleObject(h as Handle, 0) == 0 }
 }
 
-#[cfg(windows)]
 fn close_handle(h: usize) {
     if h != 0 {
         let _ = unsafe { CloseHandle(h as Handle) };
     }
 }
 
-#[cfg(windows)]
 fn duplicate_current_thread_handle(access: u32) -> Option<usize> {
     let proc = unsafe { GetCurrentProcess() };
     let thread = unsafe { GetCurrentThread() };
@@ -2085,12 +1972,10 @@ fn duplicate_current_thread_handle(access: u32) -> Option<usize> {
     }
 }
 
-#[cfg(windows)]
 fn restore_prior_cpuset(prior: &CpuSetSelection) -> bool {
     restore_owned_cpuset(unsafe { GetCurrentThread() }, prior)
 }
 
-#[cfg(windows)]
 fn restore_owned_cpuset(thread: Handle, selection: &CpuSetSelection) -> bool {
     let Some(current) = query_thread_selected_cpusets(thread) else {
         return false;
@@ -2113,7 +1998,6 @@ fn restore_owned_cpuset(thread: Handle, selection: &CpuSetSelection) -> bool {
     }
 }
 
-#[cfg(windows)]
 fn enter_background_priority() -> Option<i32> {
     let thread = unsafe { GetCurrentThread() };
     let current = unsafe { GetThreadPriority(thread) };
@@ -2126,7 +2010,6 @@ fn enter_background_priority() -> Option<i32> {
     None
 }
 
-#[cfg(windows)]
 fn restore_background_priority(prior: Option<i32>) {
     if let Some(prior) = prior {
         let thread = unsafe { GetCurrentThread() };
@@ -2138,12 +2021,10 @@ fn restore_background_priority(prior: Option<i32>) {
     }
 }
 
-#[cfg(windows)]
 fn same_cpu_sets(a: &[u32], b: &[u32]) -> bool {
     a.len() == b.len() && a.iter().all(|id| b.contains(id))
 }
 
-#[cfg(windows)]
 fn apply_cpuset_platform(
     role: ThreadRole,
     name: &str,
@@ -2184,7 +2065,6 @@ fn apply_cpuset_platform(
     )
 }
 
-#[cfg(windows)]
 fn select_cpu_sets(
     group: u16,
     thread: Handle,
@@ -2956,13 +2836,13 @@ mod tests {
             classify_ccd_layout(&[(36 * MIB, 0xFFFF), (4 * MIB, 0xFFFF_0000)], 0xFFFF),
             Some(CcdLayout::Single)
         );
-        // L3-less (Wine flat) cores give no layout.
+        // L3-less cores give no layout.
         let flat: Vec<PhysicalCore> = (0..8u8).map(|c| single_core(c, 0, 0, 0)).collect();
         assert_eq!(ccd_layout_from_cores(&flat), None);
     }
 
     #[test]
-    fn topology_4c_missing_l3_and_wine_flat_gracefully_noop() {
+    fn topology_4c_and_missing_l3_gracefully_noop() {
         let cores_4c4t: Vec<PhysicalCore> = (0..4u8)
             .map(|c| single_core(c, 0, 0, 8 * 1024 * 1024))
             .collect();
@@ -2973,8 +2853,8 @@ mod tests {
             .collect();
         assert_eq!(SmtPlan::from_cores(&cores_4c8t, 0xFF), None);
 
-        let wine_flat: Vec<PhysicalCore> = (0..8u8).map(|c| single_core(c, 0, 0, 0)).collect();
-        assert_eq!(SmtPlan::from_cores(&wine_flat, 0xFF), None);
+        let flat: Vec<PhysicalCore> = (0..8u8).map(|c| single_core(c, 0, 0, 0)).collect();
+        assert_eq!(SmtPlan::from_cores(&flat, 0xFF), None);
 
         let no_l3_smt: Vec<PhysicalCore> = (0..8u8)
             .map(|c| smt_core(c * 2, c * 2 + 1, 0, 0, 0))
@@ -3176,7 +3056,6 @@ mod tests {
         assert_eq!(shielded, 0b0000_1100u64);
     }
 
-    #[cfg(windows)]
     #[test]
     fn soft_placement_preserves_hard_affinity_and_restores_selection() {
         // Isolate this temporary selection from the test runner's own thread.
@@ -3215,7 +3094,6 @@ mod tests {
         .unwrap();
     }
 
-    #[cfg(windows)]
     #[test]
     fn priority_only_restores_the_former_owner_on_cross_thread_handoff() {
         use std::sync::{Arc, mpsc::channel};
@@ -3251,7 +3129,6 @@ mod tests {
         assert_eq!(first.join().unwrap(), 0);
         assert!(release_owner(&mut role.lock().unwrap()));
     }
-    #[cfg(windows)]
     #[test]
     fn background_priority_is_restored_on_job_exit() {
         let thread = unsafe { GetCurrentThread() };

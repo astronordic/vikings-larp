@@ -129,7 +129,6 @@ fn cached_views() -> bool {
     })
 }
 
-#[cfg(windows)]
 mod view {
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
     use windows_sys::Win32::System::Memory::{
@@ -238,14 +237,12 @@ mod view {
     }
 }
 
-#[cfg(windows)]
 #[derive(Default)]
 pub(super) struct Mapping {
     section: std::sync::OnceLock<Option<std::os::windows::io::OwnedHandle>>,
     views: std::sync::Mutex<Views<view::View>>,
 }
 
-#[cfg(windows)]
 impl Mapping {
     pub(super) fn hint(&self, file: &std::fs::File, size: u64, offset: u64, bytes: u32) {
         use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -333,7 +330,6 @@ impl Mapping {
 mod tests {
     use super::*;
 
-    #[cfg(windows)]
     #[test]
     fn invalid_ranges_do_not_create_a_mapping() {
         let file = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
@@ -345,7 +341,6 @@ mod tests {
         assert!(mapping.section.get().is_some_and(Option::is_some));
     }
 
-    #[cfg(windows)]
     #[test]
     fn hints_reuse_one_cached_view_and_drop_unmaps_it() {
         let file = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
@@ -375,7 +370,6 @@ mod tests {
         assert!(weak.upgrade().is_none(), "the file's close unmaps its views");
     }
 
-    #[cfg(windows)]
     #[test]
     fn concurrent_misses_share_one_cached_mapping() {
         use std::os::windows::io::AsRawHandle;

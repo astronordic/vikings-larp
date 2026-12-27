@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 
 const CAPACITY: usize = 64;
 
-#[cfg(windows)]
 fn thread_cycles() -> Option<u64> {
     use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::System::Threading::GetCurrentThread;
@@ -24,11 +23,6 @@ fn thread_cycles() -> Option<u64> {
     // writable for the duration of the synchronous query.
     let ok = unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut cycles) };
     (ok != 0).then_some(cycles)
-}
-
-#[cfg(not(windows))]
-fn thread_cycles() -> Option<u64> {
-    None
 }
 
 pub(super) struct Start {

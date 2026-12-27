@@ -8,12 +8,9 @@
 //! not. Its memory grows with what is recorded and is reused, not given
 //! back, at its reset.
 //!
-//! Under Wine, vkd3d-proton retains command buffers across resets. RADV
-//! can keep each buffer's peak allocation in VRAM. Over a long session,
-//! heavy lists eventually grow every allocator in the pool. Release an
-//! idle allocator after 600 resets on Wine or 512 on native Windows,
-//! at most once per frame, to bound that high-water mark on both drivers.
-//! On native Windows only where memory is short ([`spares_none`]): an
+//! Over a long session, heavy lists eventually grow every allocator in the
+//! pool. Release an idle allocator after 512 resets, at most once per
+//! frame, to bound that high-water mark. Only where memory is short ([`spares_none`]): an
 //! allocator made anew has no memory, and the driver asks the graphics
 //! kernel for it piece by piece in the middle of recordings, under a lock
 //! every other recording waits at. With a nearly full card those requests
@@ -389,12 +386,11 @@ pub(crate) fn held() -> [u64; 3] {
     [now, HELD[1].swap(now, Relaxed), COUNTS[ALIVE].load(Relaxed)]
 }
 
-/// About fifteen seconds for an allocator reset every frame at 40 FPS.
-const RETIRE_AFTER_WINE: u32 = 600;
-const RETIRE_AFTER_NATIVE: u32 = 512;
+/// About thirteen seconds for an allocator reset every frame at 40 FPS.
+const RETIRE_AFTER: u32 = 512;
 
-fn retirement_limit(asked: Option<&str>, wine: bool) -> u32 {
-    asked.and_then(|s| s.trim().parse().ok()).unwrap_or(if wine { RETIRE_AFTER_WINE } else { RETIRE_AFTER_NATIVE })
+fn retirement_limit(asked: Option<&str>) -> u32 {
+    asked.and_then(|s| s.trim().parse().ok()).unwrap_or(RETIRE_AFTER)
 }
 
 /// The resets after which an allocator is due, and whether it goes then
@@ -403,9 +399,8 @@ fn retire_after() -> (u32, bool) {
     static AFTER: OnceLock<(u32, bool)> = OnceLock::new();
     *AFTER.get_or_init(|| {
         let asked = std::env::var("LARP_ALLOCATOR_RETIRE").or_else(|_| std::env::var("LARP_ALLOCATOR_RESETS")).ok();
-        let wine = crate::host::on_wine();
-        let after = retirement_limit(asked.as_deref(), wine);
-        let always = wine || asked.is_some_and(|s| s.trim().parse::<u32>().is_ok());
+        let after = retirement_limit(asked.as_deref());
+        let always = asked.is_some_and(|s| s.trim().parse::<u32>().is_ok());
         if after != 0 {
             tracing::info!(
                 always,
@@ -721,14 +716,11 @@ mod tests {
     }
 
     #[test]
-    fn retirement_is_bounded_on_both_platforms_and_respects_explicit_limits() {
-        assert_eq!(retirement_limit(None, false), 512);
-        assert_eq!(retirement_limit(Some("invalid"), false), 512);
-        assert_eq!(retirement_limit(Some(" 0 "), false), 0);
-        assert_eq!(retirement_limit(None, true), 600);
-        assert_eq!(retirement_limit(Some(" 0 "), true), 0);
-        assert_eq!(retirement_limit(Some("12"), false), 12);
-        assert_eq!(retirement_limit(Some("invalid"), true), 600);
+    fn retirement_is_bounded_and_respects_explicit_limits() {
+        assert_eq!(retirement_limit(None), 512);
+        assert_eq!(retirement_limit(Some("invalid")), 512);
+        assert_eq!(retirement_limit(Some(" 0 ")), 0);
+        assert_eq!(retirement_limit(Some("12")), 12);
     }
 
     #[test]
@@ -912,12 +904,12 @@ const AHEAD_EACH: u32 = 5;
 /// a heavy scene has, and the driver has their memory from then on.
 /// `LARP_COMMAND_MEMORY_AHEAD=0` leaves it to the scenes.
 pub(crate) fn prewarm() {
-    if !crate::optimization("LARP_COMMAND_MEMORY_AHEAD") || crate::host::on_wine() {
+    if !crate::optimization("LARP_COMMAND_MEMORY_AHEAD") {
         return;
     }
     let work = || {
         let lists = lists_ahead(crate::host::available_physical_ram());
-        let Some(host) = crate::host::host().filter(|h| lists != 0 && h.nr_adapter().is_some_and(|a| a.VendorId == 0x10de)) else { return };
+        let Some(host) = crate::host::host().filter(|_| lists != 0) else { return };
         let start = std::time::Instant::now();
         // SAFETY: objects of this thread's own. No list is ever sent, and each
         // is closed before its allocator takes the next one or is reset.

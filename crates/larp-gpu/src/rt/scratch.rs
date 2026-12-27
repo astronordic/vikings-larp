@@ -13,7 +13,7 @@ use std::sync::{Arc, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
 
-use super::{BuildMemory, InstanceTable, Range, SizeSlot};
+use super::{BuildMemory, InstanceTable, Range};
 
 /// Whether `LARP_RT_RECORD_SCRATCH` is enabled (on by default; `0`/`off`/`false`/`no` disables).
 pub(super) fn on() -> bool {
@@ -27,7 +27,7 @@ pub(super) fn on() -> bool {
 type Desc = (
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC,
     usize,
-    Option<SizeSlot>,
+    Option<u32>,
 );
 
 #[derive(Default)]

@@ -156,7 +156,6 @@ const REST: f32 = 0.05;
 /// which keeps a 1-4 ms period whatever the system timer's resolution
 /// (SDL is asked not to raise it, `sdl::HINTS`). Without one, sleeps.
 pub(super) struct Ticker {
-    #[cfg(windows)]
     timer: Option<windows_sys::Win32::Foundation::HANDLE>,
 }
 
@@ -166,44 +165,29 @@ unsafe impl Send for Ticker {}
 
 impl Ticker {
     pub(super) fn new() -> Self {
-        #[cfg(windows)]
-        {
-            use windows_sys::Win32::System::Threading::{
-                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, TIMER_ALL_ACCESS,
-            };
-            // SAFETY: no attributes, no name; the handle is closed on drop.
-            let handle = unsafe {
-                CreateWaitableTimerExW(
-                    std::ptr::null(),
-                    std::ptr::null(),
-                    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                    TIMER_ALL_ACCESS,
-                )
-            };
-            Self { timer: (!handle.is_null()).then_some(handle) }
-        }
-        #[cfg(not(windows))]
-        {
-            Self {}
-        }
+        use windows_sys::Win32::System::Threading::{
+            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, TIMER_ALL_ACCESS,
+        };
+        // SAFETY: no attributes, no name; the handle is closed on drop.
+        let handle = unsafe {
+            CreateWaitableTimerExW(
+                std::ptr::null(),
+                std::ptr::null(),
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_ALL_ACCESS,
+            )
+        };
+        Self { timer: (!handle.is_null()).then_some(handle) }
     }
 
     /// Whether the high-resolution timer is there (else [`Ticker::wait`] sleeps).
     #[cfg(test)]
     fn high_resolution(&self) -> bool {
-        #[cfg(windows)]
-        {
-            self.timer.is_some()
-        }
-        #[cfg(not(windows))]
-        {
-            false
-        }
+        self.timer.is_some()
     }
 
     /// Waits `period`.
     pub(super) fn wait(&self, period: Duration) {
-        #[cfg(windows)]
         if let Some(timer) = self.timer {
             use windows_sys::Win32::System::Threading::{INFINITE, SetWaitableTimer, WaitForSingleObject};
             // Relative, in 100 ns units: negative.
@@ -221,7 +205,6 @@ impl Ticker {
 
 impl Drop for Ticker {
     fn drop(&mut self) {
-        #[cfg(windows)]
         if let Some(timer) = self.timer.take() {
             // SAFETY: our own handle, closed once.
             unsafe { windows_sys::Win32::Foundation::CloseHandle(timer) };
@@ -325,29 +308,21 @@ impl LastInput {
 /// currently connected on slots 0..4. Used at startup so auto-switching prompts
 /// pick Xbox icons as the base icon movie instead of keyboard key caps.
 pub fn xinput_connected() -> bool {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::UI::Input::XboxController::{XINPUT_STATE, XInputGetState};
-        for slot in 0..4u32 {
-            // SAFETY: plain-data struct zeroed and filled by XInputGetState.
-            let mut state: XINPUT_STATE = unsafe { std::mem::zeroed() };
-            if unsafe { XInputGetState(slot, &mut state) } == 0 {
-                return true;
-            }
+    use windows_sys::Win32::UI::Input::XboxController::{XINPUT_STATE, XInputGetState};
+    for slot in 0..4u32 {
+        // SAFETY: plain-data struct zeroed and filled by XInputGetState.
+        let mut state: XINPUT_STATE = unsafe { std::mem::zeroed() };
+        if unsafe { XInputGetState(slot, &mut state) } == 0 {
+            return true;
         }
-        false
     }
-    #[cfg(not(windows))]
-    {
-        false
-    }
+    false
 }
 
 /// Installs the DualSense adaptive-trigger, R2 vehicle notch, PS5 rumble curve,
 /// dynamic light bar and USB PadHaptics hooks (ported from larpcity/larp
 /// #1525/#1380/#1672). Call once the title is mapped, before it runs.
 pub fn install_dualsense_triggers() {
-    #[cfg(windows)]
     {
         playstation::install_hook();
         haptics::install();
@@ -357,7 +332,6 @@ pub fn install_dualsense_triggers() {
 /// Releases DualSense adaptive triggers, stops rumble on PlayStation pads and
 /// stops USB PadHaptics. Safe from any exit path, more than once.
 pub fn shutdown() {
-    #[cfg(windows)]
     {
         sdl::shutdown();
         xbox_led::shutdown();
@@ -1635,7 +1609,7 @@ mod auto_hid_tests {
     #[test]
     fn the_poll_ticker_keeps_a_4_ms_period() {
         let ticker = Ticker::new();
-        assert!(ticker.high_resolution() || !cfg!(windows), "Windows 10 1803+ has high-resolution timers");
+        assert!(ticker.high_resolution(), "Windows 10 1803+ has high-resolution timers");
         let mut waits: Vec<Duration> = (0..25)
             .map(|_| {
                 let began = Instant::now();

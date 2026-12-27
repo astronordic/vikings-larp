@@ -72,12 +72,9 @@ pub(super) fn sharing_a_page(pieces: &[Piece]) -> bool {
 }
 
 fn store_fence() {
-    #[cfg(target_arch = "x86_64")]
     unsafe {
         std::arch::x86_64::_mm_sfence();
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    std::sync::atomic::fence(Ordering::SeqCst);
 }
 
 #[repr(align(64))]

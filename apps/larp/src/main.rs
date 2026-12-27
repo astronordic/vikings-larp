@@ -7,6 +7,9 @@
 #[macro_use]
 extern crate larp_core;
 
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+compile_error!("vikings-larp is made for 64-bit Windows on x86-64 only");
+
 mod agility;
 mod census;
 mod copyback;
@@ -67,13 +70,11 @@ const MI_OPTION_PURGE_DELAY: std::ffi::c_int = 15;
 const MI_DEFAULT_PURGE_DELAY_MS: std::ffi::c_long = 1000;
 const LOW_RAM_PURGE_DELAY_MS: std::ffi::c_long = 10;
 const LOW_RAM_MOST_GIB: u64 = 16;
-#[cfg(windows)]
 const MI_OPTION_PAGE_COMMIT_ON_DEMAND: std::ffi::c_int = 40;
 
 unsafe extern "C" {
     fn mi_option_get(option: std::ffi::c_int) -> std::ffi::c_long;
     fn mi_option_set(option: std::ffi::c_int, value: std::ffi::c_long);
-    #[cfg(windows)]
     fn mi_option_set_default(option: std::ffi::c_int, value: std::ffi::c_long);
     fn mi_collect(force: bool);
 }
@@ -89,7 +90,6 @@ fn wants_low_ram_purge_delay(explicit: Option<&str>, ram_gib: Option<u64>) -> bo
     explicit.is_none() && ram_gib.is_some_and(|gib| (1..=LOW_RAM_MOST_GIB).contains(&gib))
 }
 
-#[cfg(windows)]
 fn total_ram_gib() -> Option<u64> {
     #[repr(C)]
     #[derive(Default)]
@@ -117,11 +117,6 @@ fn total_ram_gib() -> Option<u64> {
     (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status.ull_total_phys >> 30)
 }
 
-#[cfg(not(windows))]
-fn total_ram_gib() -> Option<u64> {
-    None
-}
-
 enum PurgeDelay {
     Lowered { ram_gib: u64 },
     Kept,
@@ -129,7 +124,6 @@ enum PurgeDelay {
 }
 
 fn tune_mimalloc_purge_delay() -> PurgeDelay {
-    #[cfg(windows)]
     // SAFETY: writes mimalloc's default option table for a valid v3 option id.
     unsafe {
         mi_option_set_default(MI_OPTION_PAGE_COMMIT_ON_DEMAND, 1);
@@ -164,7 +158,6 @@ fn report_mimalloc_purge_delay(tuned: &PurgeDelay) {
 
 type WorkingSetSample = (&'static str, u64);
 
-#[cfg(windows)]
 fn private_working_set() -> Option<WorkingSetSample> {
     #[repr(C)]
     #[derive(Default)]
@@ -196,11 +189,6 @@ fn private_working_set() -> Option<WorkingSetSample> {
     // SAFETY: valid current-process pseudo-handle and short-form `cb`.
     let filled = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, SHORT_FORM) } != 0;
     filled.then_some(("pagefile", c.pagefile as u64))
-}
-
-#[cfg(not(windows))]
-fn private_working_set() -> Option<WorkingSetSample> {
-    None
 }
 
 fn comparable_samples(
@@ -317,7 +305,7 @@ enum Command {
         #[arg(long, value_enum)]
         prepare_mode: Option<translate::PrepareMode>,
         /// Worker threads. Pipeline checks default to 3/4 of logical CPUs,
-        /// capped at 24 (8 on AMD). Low memory can reduce concurrency.
+        /// capped at 24. Low memory can reduce concurrency.
         #[arg(long)]
         jobs: Option<usize>,
     },
@@ -462,6 +450,7 @@ fn main() -> Result<()> {
         larp_core::logging::flush();
         error.exit()
     });
+    larp_gpu::refuse_wine().map_err(anyhow::Error::msg)?;
     match cli.command {
         #[cfg(feature = "replay")]
         Command::ReplayTables { capture, out, iterations, workers } => {
@@ -675,9 +664,7 @@ mod mimalloc_option_tests {
         let held: Vec<Vec<u8>> = (0..64).map(|i| vec![i as u8; 64 << 10]).collect();
         drop(held);
         post_warmup_mimalloc_collect();
-        if cfg!(windows) {
-            assert!(private_working_set().is_some_and(|(_, bytes)| bytes > 0));
-        }
+        assert!(private_working_set().is_some_and(|(_, bytes)| bytes > 0));
     }
 
     #[test]

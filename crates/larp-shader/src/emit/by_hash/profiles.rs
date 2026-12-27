@@ -4,7 +4,7 @@
 //
 // Adapted from @frizzynero (nerofrizzy/Whiskey v0.1.1). Every entry selects only
 // semantics-preserving IR CSE/LICM/descriptor/sinking/rematerialization/wide-load
-// scope without altering floating-point math or Radeon branch workarounds.
+// scope without altering floating-point math.
 //
 // Entries marked "open-world 4080" are the live RTX 4080 open-world auto-tune winners
 // (tequila-perf 8bac973), each re-measured against the prior entry or the Auto default.

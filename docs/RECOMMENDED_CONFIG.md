@@ -1,6 +1,6 @@
 # Recommended Configuration
 
-The defaults of vikings-larp are meant for **NVIDIA RTX cards with 8 GB of VRAM or more** and **6-core to 16-core+ CPUs**. Most users do not need any manual environment variables.
+vikings-larp runs only on Windows with an NVIDIA RTX card. Its defaults are meant for **8 GB of VRAM or more** and **6-core to 16-core+ CPUs**. Most users do not need any manual environment variables.
 
 ---
 
@@ -12,8 +12,8 @@ You do **not** need to set these manually — they are on by default (all remain
 - **Pipeline retention (`LARP_KEEP_GRAPHICS_PIPELINES=drawn`):** keeps compiled graphics pipelines in RAM once drawn and releases unused ones. This is already the smallest choice: `0` means the same. `base` and `all` keep more, while at least 4 GiB of RAM (`LARP_KEEP_MIN_FREE_MB`) and 3 GiB of VRAM are free.
 - **Automatic CPU worker scaling (`LARP_SUBRENDER_WORKERS=auto`):** uses **8 recording workers** on CPUs with **16+ logical threads** (automatically synchronizing title async compute off safely) and **5 workers** below 16 threads. Set `LARP_SUBRENDER_WORKERS=5` to keep 5 workers explicitly.
 - **Smoothness defaults:** hybrid P/E-core thread policy (`HybridAuto`), spin-then-yield lock handling, queue submissions on a thread of their own (`LARP_SUBMIT_AHEAD`, `=0` turns it off), and `LARP_REFLEX_FRAME_LIMIT=0` so Reflex does not fight the frame cap.
-- **8–12 GB VRAM & multi-GPU safety:** refusal parking (`LARP_REFUSAL_PARK=1`), `< 10 GiB` alias-pool sharing, bounded single-retry OOM commit give-back, `< 15 GiB` texheap-hole guard, `< 9.5 GiB` Ray Reconstruction deferral under Frame Generation, and vendor-scoped NVIDIA/AMD/Intel paths.
-- **Visual & stability guards:** live pre-DLSS `mip_bias` rewriting, DLSS SR/RR transparency masking, FSR FG pre-UI hudless output, automatic DLSS-G pause while F10 is open, visual clamps against broken `[untested]` shadow/VRS/foliage toggles, and crash/WDDM paging-stall watchdogs.
+- **8–12 GB VRAM safety:** refusal parking (`LARP_REFUSAL_PARK=1`), `< 10 GiB` alias-pool sharing, bounded single-retry OOM commit give-back, `< 15 GiB` texheap-hole guard, and `< 9.5 GiB` Ray Reconstruction deferral under Frame Generation.
+- **Visual & stability guards:** live pre-DLSS `mip_bias` rewriting, DLSS SR/RR transparency masking, automatic DLSS-G pause while F10 is open, visual clamps against broken `[untested]` shadow/VRS/foliage toggles, and crash/WDDM paging-stall watchdogs.
 - **Submission & memory fast paths:** `LARP_HEAP_DIRECT`, `LARP_OBJECT_DEDUP`, `LARP_QUAD_VARIANT_WAIT`, `LARP_TEXTURE_AT_CACHE`, `LARP_MIP_HEAP_INDEX`, `LARP_DSTORAGE_PREFETCH`, `LARP_RT_BATCH_COPIES`, `LARP_RT_PARALLEL`, and lock-free 64 KiB shadow radix table (`LARP_SHADOW_RADIX`).
 
 *(Experimental flags — `VODKA_SCOPED_BARRIERS`, `LARP_TWIN_OPT`, `LARP_FINITE_BLOOM`, `LARP_DEFER_LISTS` — are **off by default** and opt-in only. `LARP_TWIN_FAST` and `LARP_HEAP_RECOVER` act by themselves only in limited cases unless you set them.)*
@@ -26,7 +26,6 @@ You do **not** need to set these manually — they are on by default (all remain
 |---|---|---|
 | `LARP_SUBRENDER_WORKERS` | `5` or `auto` | Override automatic 8/5 recording worker selection |
 | `LARP_SHADER_REPLACE` | `0` | Kill switch to disable all replacement shaders for troubleshooting |
-| `LARP_ALIAS_TILED` | `1` *(native AMD opt-in)* | Opts native AMD GPUs into the tiled alias pool |
 | `LARP_PIPELINE_BANNER` | `startup` | Shows pipeline compilation progress at startup only |
 | `LARP_HITCH_MS` | `65` *(default)* | Logs a detailed breakdown when a frame takes longer than this many ms (`0` to disable) |
 

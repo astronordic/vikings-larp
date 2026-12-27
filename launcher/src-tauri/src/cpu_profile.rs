@@ -162,7 +162,6 @@ fn is_x3d(name: &str) -> bool {
 }
 
 /// CPU brand string from CPUID leaves 0x80000002..=0x80000004.
-#[cfg(target_arch = "x86_64")]
 fn cpu_name() -> Option<String> {
     use std::arch::x86_64::__cpuid;
     // CPUID is always available on x86_64; the extended leaf range is checked
@@ -184,13 +183,7 @@ fn cpu_name() -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-#[cfg(not(target_arch = "x86_64"))]
-fn cpu_name() -> Option<String> {
-    None
-}
-
 /// Hybrid when the processor cores report more than one efficiency class.
-#[cfg(windows)]
 fn hybrid() -> Option<bool> {
     use windows::Win32::System::SystemInformation::{
         GetLogicalProcessorInformationEx, RelationProcessorCore,
@@ -229,11 +222,6 @@ fn hybrid() -> Option<bool> {
         offset += record.Size as usize;
     }
     (!classes.is_empty()).then(|| classes.len() > 1)
-}
-
-#[cfg(not(windows))]
-fn hybrid() -> Option<bool> {
-    None
 }
 
 pub fn detect() -> CpuInfo {

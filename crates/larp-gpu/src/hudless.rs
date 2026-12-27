@@ -1,6 +1,6 @@
 ﻿//! The colour of a presented frame without the title's interface, for
-//! frame generation's UI exclusion (DLSS-G's `DLSSG.HUDLess`, FSR's
-//! `hudless`, Reflex 2 Frame Warp's `Latewarp.HudlessColor`): where the
+//! frame generation's UI exclusion (DLSS-G's `DLSSG.HUDLess`, Reflex 2
+//! Frame Warp's `Latewarp.HudlessColor`): where the
 //! interface is drawn into the texture the title presents by one triangle
 //! of the interface composite, the texture as it is before that draw is
 //! copied into one of our textures in front of it, and the present after
@@ -20,7 +20,7 @@
 //! one instance). One copy a list. A list that recorded one has it taken at
 //! its submission ([`list_submitted`] / [`submitted`], from `crate::host`),
 //! and the present of its target ([`take_for_frame`] / [`presented`], from
-//! `crate::dlssfg`, `crate::fsrfg`, `crate::framewarp`) takes the first copy
+//! `crate::dlssfg`, `crate::framewarp`) takes the first copy
 //! submitted for it since the target's last present.
 //!
 //! Under HDR10 the composite's target is not the texture presented: the
@@ -104,8 +104,8 @@ fn for_warp() -> bool {
 }
 
 /// Recomputes [`wanted`] from the live frame-generation state: DLSS-G /
-/// MFG generating, any frame generation the presenters reported
-/// (`crate::perf_flags::fg_active`) or XeFG, not Frame Warp alone
+/// MFG generating, or frame generation as the presenter reported it
+/// (`crate::perf_flags::fg_active`), not Frame Warp alone
 /// ([`for_warp`]). Called at every present ([`presented`]) and wherever
 /// frame generation is switched.
 pub(crate) fn update_wanted() {
@@ -116,7 +116,7 @@ pub(crate) fn update_wanted() {
     let needed = hudless_needed(
         switched_off(),
         crate::dlssfg::generated_each(),
-        crate::perf_flags::fg_active() || crate::xefg::on(),
+        crate::perf_flags::fg_active(),
         crate::framewarp::active() && for_warp(),
     );
     if WANTED.swap(needed, Ordering::Relaxed) != needed {
@@ -741,13 +741,6 @@ pub(crate) fn submitted(id: u64) {
         }
         submitted.push(copied);
     }
-}
-
-/// The newest copy submitted and not yet presented, whichever texture it
-/// is of, without taking it: for a consumer that only peeks (an overlay,
-/// diagnostics). The lease lasts as long as the returned `Arc`.
-pub(crate) fn latest() -> Option<Arc<ID3D12Resource>> {
-    lock(&HUD_SUBMITTED).last().map(|c| c.texture.clone())
 }
 
 /// Whether frame generation took the copy of the frame being presented.

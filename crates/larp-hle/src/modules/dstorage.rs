@@ -318,20 +318,6 @@ struct AlignedHint(windows_sys::Win32::Storage::FileSystem::FILE_IO_PRIORITY_HIN
 static LOW_IO_PRIO_ACCEPTED: AtomicUsize = AtomicUsize::new(0);
 static LOW_IO_PRIO_REJECTED: AtomicUsize = AtomicUsize::new(0);
 
-/// Wine maps I/O priority hints to nothing useful and some versions reject
-/// them; keep its handles as they are.
-fn on_wine() -> bool {
-    static WINE: OnceLock<bool> = OnceLock::new();
-    *WINE.get_or_init(|| {
-        use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
-        // SAFETY: plain lookups in ntdll, always loaded.
-        unsafe {
-            let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
-            !ntdll.is_null() && GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()).is_some()
-        }
-    })
-}
-
 /// A default-on switch: unset or anything but `0` / `off` is on.
 fn enabled(value: Option<&str>) -> bool {
     value.map(str::trim).is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("off"))
@@ -345,10 +331,7 @@ fn default_on(flag: &OnceLock<bool>, name: &str) -> bool {
 /// building lights late at speed. `LARP_DSTORAGE_LOW_IO_PRIO=1` turns it on.
 fn low_io_priority_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    !on_wine()
-        && *ON.get_or_init(|| {
-            std::env::var("LARP_DSTORAGE_LOW_IO_PRIO").ok().is_some_and(|v| enabled(Some(&v)))
-        })
+    *ON.get_or_init(|| std::env::var("LARP_DSTORAGE_LOW_IO_PRIO").ok().is_some_and(|v| enabled(Some(&v))))
 }
 
 fn mip_normal_priority_enabled() -> bool {
@@ -852,7 +835,6 @@ struct Job {
 // SAFETY: as for `Lane`.
 unsafe impl Send for Job {}
 
-#[cfg(windows)]
 fn total_ram_gib() -> Option<u64> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut mem = MEMORYSTATUSEX {
@@ -861,11 +843,6 @@ fn total_ram_gib() -> Option<u64> {
     };
     // SAFETY: `dwLength` is initialized to the struct size and Windows fills the buffer.
     (unsafe { GlobalMemoryStatusEx(&mut mem) } != 0).then_some(mem.ullTotalPhys >> 30)
-}
-
-#[cfg(not(windows))]
-fn total_ram_gib() -> Option<u64> {
-    None
 }
 
 /// Physical-RAM worker tiers matching `larp_gpu::pipeline::make::memory_cap`.
@@ -917,7 +894,6 @@ fn burst_workers_for(base: usize, primary: usize, ecores: usize) -> usize {
 
 /// Opt in to matching the list translators on busy CPUs (@marquezinii, #1276).
 /// Unset and unknown values keep normal priority without reading translator settings.
-#[cfg(any(windows, test))]
 fn worker_priority(asked: Option<&str>, translators: impl FnOnce() -> i32) -> i32 {
     let opt_in = ["match", "above", "1", "on"];
     if asked.map(str::trim).is_some_and(|v| opt_in.iter().any(|s| v.eq_ignore_ascii_case(s))) {

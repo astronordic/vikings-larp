@@ -1376,15 +1376,7 @@ mod text_engine {
     }
 
     pub(super) fn measure(style: FontStyle, size_px: f32, text: &str) -> Option<(u32, u32)> {
-        #[cfg(windows)]
-        {
-            win::measure(style, size_px, text)
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (style, size_px, text);
-            None
-        }
+        win::measure(style, size_px, text)
     }
 
     pub(super) fn rasterize(
@@ -1392,18 +1384,9 @@ mod text_engine {
         size_px: f32,
         text: &str,
     ) -> Option<Rc<RasterizedText>> {
-        #[cfg(windows)]
-        {
-            win::rasterize(style, size_px, text)
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (style, size_px, text);
-            None
-        }
+        win::rasterize(style, size_px, text)
     }
 
-    #[cfg(windows)]
     mod win {
         use std::cell::RefCell;
         use std::collections::HashMap;

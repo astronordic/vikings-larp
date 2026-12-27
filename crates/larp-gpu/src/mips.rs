@@ -56,7 +56,7 @@
 //! host texture whose levels come and go in place would be a reserved
 //! (tiled) one, which Direct3D 12 guarantees at this layer's floor only for
 //! a single 2D texture (an array or cube with a full chain needs tier 4, a
-//! volume tier 3; vkd3d-proton refuses the same). One path serves every
+//! volume tier 3). One path serves every
 //! kind. The bytes are detiled on the CPU: detiling on the card would save
 //! the CPU's second pass over them, not the buffer.
 //!

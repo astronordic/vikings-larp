@@ -94,11 +94,11 @@ mod tests {
         let first: String = body
             .lines()
             .filter(|line| !line.trim_start().starts_with("//"))
-            .take(3)
+            .take(2)
             .collect();
         assert_eq!(
             first.split_whitespace().collect::<String>(),
-            "#[cfg(windows)]platform::dll_search::restrict();"
+            "platform::dll_search::restrict();"
         );
     }
 

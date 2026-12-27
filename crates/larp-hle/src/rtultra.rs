@@ -93,9 +93,6 @@ const STOCK_LS: [f32; 3] = [1.0, 0.25, 0.75];
 const SAFE_ROUGH: [f32; 4] = [1.0, 2.0, 1.0, 1.0];
 const SAFE_REMAP: [f32; 4] = [0.0, 0.25, 0.0, 0.0];
 
-#[cfg(test)]
-const NVIDIA_VENDOR_ID: u32 = 0x10DE;
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Tune {
     denoise: bool,
@@ -249,7 +246,7 @@ fn q3_probes() -> (i32, i32, f32) {
 /// Resolves `LARP_RT_EXPERIMENTAL` (`off` | `default` | `on`; strictly opt-in).
 /// Only explicit `1`/`on`/`true` enables Q2+/Q3 experimental RT; unset, `default`,
 /// and `auto` all keep experimental RT off while Layer 1 Q3/NaN/SR_DESTROY guards stay active.
-pub(crate) fn experimental_for(env: Option<&str>, _adapter: Option<(u32, u64)>) -> bool {
+pub(crate) fn experimental_for(env: Option<&str>) -> bool {
     match env.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
         None | Some("") | Some("0" | "off" | "false" | "default" | "auto") => false,
         Some("1" | "on" | "true") => true,
@@ -261,7 +258,7 @@ pub(crate) fn experimental_for(env: Option<&str>, _adapter: Option<(u32, u64)>) 
 }
 
 fn experimental_asked() -> bool {
-    experimental_for(std::env::var("LARP_RT_EXPERIMENTAL").ok().as_deref(), None)
+    experimental_for(std::env::var("LARP_RT_EXPERIMENTAL").ok().as_deref())
 }
 
 static EXPERIMENTAL: AtomicBool = AtomicBool::new(false);
@@ -918,20 +915,12 @@ mod tests {
 
     #[test]
     fn experimental_rt_defaults_off_unless_explicitly_opted_in() {
-        let gb = 1024u64 * 1024 * 1024;
         for off in [None, Some(""), Some("default"), Some("auto"), Some("off"), Some("0"), Some("false"), Some("typo")] {
-            assert!(!experimental_for(off, Some((NVIDIA_VENDOR_ID, 32 * gb))));
-            assert!(!experimental_for(off, Some((NVIDIA_VENDOR_ID, 16 * gb))));
-            assert!(!experimental_for(off, Some((NVIDIA_VENDOR_ID, 12 * gb))));
-            assert!(!experimental_for(off, Some((NVIDIA_VENDOR_ID, 8 * gb))));
-            assert!(!experimental_for(off, Some((0x1002, 24 * gb))));
-            assert!(!experimental_for(off, None));
+            assert!(!experimental_for(off));
         }
-        assert!(experimental_for(Some("on"), Some((NVIDIA_VENDOR_ID, 32 * gb))));
-        assert!(experimental_for(Some("on"), Some((NVIDIA_VENDOR_ID, 8 * gb))));
-        assert!(experimental_for(Some("1"), Some((0x1002, 8 * gb))));
-        assert!(experimental_for(Some("true"), None));
-        assert!(experimental_for(Some(" ON "), Some((NVIDIA_VENDOR_ID, 16 * gb))));
+        for on in ["on", "1", "true", " ON "] {
+            assert!(experimental_for(Some(on)));
+        }
     }
 
     #[test]

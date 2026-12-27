@@ -290,11 +290,6 @@ fn with_backoff(
     ret
 }
 
-#[cfg(not(windows))]
-unsafe fn endpoint_id(_device: *mut c_void) -> Option<String> {
-    None
-}
-
 unsafe extern "system" fn hook_spatial_init(
     this: *mut c_void,
     device: *mut c_void,
@@ -339,27 +334,20 @@ unsafe extern "system" fn hook_spatial_init(
     }
 
     // Failure path: guard against any panic unwinding across the FFI boundary.
-    #[cfg(windows)]
-    {
-        with_backoff(&BACKOFF, Instant::now, ret, || {
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                // SAFETY: inside the title's audio init call with valid arguments.
-                unsafe {
-                    recover_spatial_init(orig, this, device, headphones, device_changed, config, started)
-                }
-            })) {
-                Ok(recovered) => recovered,
-                Err(_) => {
-                    tracing::warn!("audio: panic during spatial audio fallback recovery");
-                    0
-                }
+    with_backoff(&BACKOFF, Instant::now, ret, || {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: inside the title's audio init call with valid arguments.
+            unsafe {
+                recover_spatial_init(orig, this, device, headphones, device_changed, config, started)
             }
-        })
-    }
-    #[cfg(not(windows))]
-    {
-        0
-    }
+        })) {
+            Ok(recovered) => recovered,
+            Err(_) => {
+                tracing::warn!("audio: panic during spatial audio fallback recovery");
+                0
+            }
+        }
+    })
 }
 
 /// Outcome of the read-only `ISpatialAudioClient` diagnostic probe.
@@ -401,7 +389,6 @@ impl SpatialStep {
     }
 }
 
-#[cfg(windows)]
 mod win_probe {
     use std::ffi::c_void;
     use std::sync::atomic::Ordering;
@@ -687,7 +674,6 @@ mod win_probe {
     }
 }
 
-#[cfg(windows)]
 use win_probe::{endpoint_id, recover_spatial_init};
 
 #[cfg(test)]
@@ -771,7 +757,6 @@ mod tests {
     /// A manager the failed init left with streams or rings makes the
     /// fallback stop before it probes, enumerates or calls the title again,
     /// both when entered directly and behind the hook.
-    #[cfg(windows)]
     #[test]
     fn leftover_streams_or_rings_mean_no_extra_initializer_call() {
         static CALLS: AtomicUsize = AtomicUsize::new(0);

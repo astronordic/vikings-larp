@@ -103,8 +103,6 @@ pub(crate) struct HostHeap {
     /// title's ([`HostHeap::title_null`]).
     dynamic_base: u32,
     sampler: bool,
-    /// Fixed at adapter selection, just like the shader translation policy.
-    pub(super) amd: bool,
     /// View heaps: the title memory the raw view at the first dynamic slot
     /// shows, its first address and its end (both 0: no view), and under
     /// the lock whether its making was tried ([`HostHeap::heap_view`]).
@@ -129,9 +127,9 @@ pub(crate) struct HostHeap {
     /// view each title slot was last made with, recorded at its making, so
     /// [`HostHeap::clear_stale`] writes the exact null of a slot whose
     /// view has ended (`view_at` gives `None`) in place of a 2D texture
-    /// null (a mismatched null is an RDNA 2 TDR hazard). `NULL_KIND_OTHER`
-    /// keeps the old null. Empty for sampler heaps. Adapted from
-    /// larp-more-better v0.7.0 (`slot_null_kind`), GPL-3.0-or-later.
+    /// null. `NULL_KIND_OTHER` keeps the old null. Empty for sampler
+    /// heaps. Adapted from larp-more-better v0.7.0 (`slot_null_kind`),
+    /// GPL-3.0-or-later.
     slot_null_kind: Box<[std::sync::atomic::AtomicU8]>,
     /// This host heap among all made in the run, for the title slots left
     /// unmade while their texture pages in ([`PAGING_SLOTS`]): another heap
@@ -228,23 +226,6 @@ pub(crate) enum By {
     /// A submission's drain, after the fills it sends ahead of its lists
     /// (`super::mirror_now`).
     Drain,
-}
-
-/// An empty record on Radeon can still have a live descriptor while
-/// slotfree holds the slot (lemonteaau's larp-amd#209 via vodka-rdna
-/// 1d86ea3). Only the heap pass needs to distinguish this from removal.
-pub(crate) enum Mirrored {
-    Held,
-    Resolved(Option<View>),
-}
-
-impl Mirrored {
-    fn recorded_view(self) -> Option<View> {
-        match self {
-            Self::Held => None,
-            Self::Resolved(view) => view,
-        }
-    }
 }
 
 // Null kinds of a title slot made null for a buffer view not made yet
@@ -1198,15 +1179,8 @@ fn view_stride(view: &View) -> Option<u32> {
     stride_from_elements(view_elements(view))
 }
 
-// t255 layout adapted from lemonteaau's iceboerg00/larp-amd#209 via
-// VGLALALA/vodka-rdna 1d86ea3. Keep the original flags and slot tracking:
-// a CBV has a discriminator on AMD, but never a raw buffer's element stride.
-fn stride_word(stride: Option<u32>, kind: u32, constant: bool, amd: bool) -> u32 {
-    match stride {
-        Some(bytes) => bytes | kind,
-        None if amd && constant => larp_shader::emit::SLOT_STRIDE_CBV,
-        None => 0,
-    }
+fn stride_word(stride: Option<u32>, kind: u32) -> u32 {
+    stride.map_or(0, |bytes| bytes | kind)
 }
 
 #[cfg(test)]
@@ -1263,17 +1237,11 @@ pub(crate) fn near_heaps(va: u64) -> String {
 const PORTABLE_VIEWS: u32 = 1_000_000;
 
 /// The size of every host view heap on a host that takes more than
-/// [`PORTABLE_VIEWS`] (AMD): the title's heap (a little over 1,000,000
+/// [`PORTABLE_VIEWS`]: the title's heap (a little over 1,000,000
 /// views in the retail game) plus the lists' slots ([`SINGLES`],
 /// [`STAGED`]) fits, and the last slot is the null slot every view index at
 /// or past it reads.
 const UNCAPPED_VIEWS: u32 = 1 << 21;
-
-// vkd3d can accept a larger heap even though replacement shaders still
-// require the portable layout (PR #204).
-fn probe_large_heap(wine: bool, amd: bool, uncapped: Option<&str>) -> bool {
-    !wine && (!amd || uncapped.is_some_and(|v| v.trim() == "1"))
-}
 
 /// Picks, once, the null slot at the end of every host view heap and tells
 /// the translator now (`set_view_heap_limit`) instead of when the title's
@@ -1282,12 +1250,8 @@ fn probe_large_heap(wine: bool, amd: bool, uncapped: Option<&str>) -> bool {
 /// makes its view heap. Called before a shader is translated and before a
 /// view heap is made.
 ///
-/// Every host clamps. A host that caps view heaps at [`PORTABLE_VIEWS`]
-/// (NVIDIA) hung on a view index past the heap; one that does not (AMD
-/// RDNA3, RX 7900 XT) took a page fault and removed the device on entering
-/// the world: a compute program read view slot 16,777,088 (0xffff80) of a
-/// heap of 1,507,328, past its end. Unclamped, that index is undefined on
-/// any host.
+/// Every host clamps: a view index past the heap hung the GPU. A compute
+/// program reads view slot 16,777,088 (0xffff80) on entering the world.
 pub(crate) fn probe_view_limit() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
@@ -1310,15 +1274,7 @@ pub(crate) fn probe_view_limit() {
             };
             made.is_ok()
         };
-        // The replacement lighting shaders use the portable heap's fixed slots.
-        // On Radeon, translating for the larger heap also crashes amdxc64
-        // on RT resolves (vodka-rdna 1e96b93). Other drivers keep the probe.
-        let probe = probe_large_heap(
-            crate::host::on_wine(),
-            larp_shader::emit::host_is_amd(),
-            std::env::var("LARP_UNCAPPED_VIEWS").ok().as_deref(),
-        );
-        let views = if probe && fits(UNCAPPED_VIEWS) {
+        let views = if fits(UNCAPPED_VIEWS) {
             UNCAPPED_VIEWS
         } else {
             PORTABLE_VIEWS
@@ -1477,9 +1433,8 @@ impl HostHeap {
             // count: shaders that pick a sampler by an index they compute
             // clamp it to 2,047 (`larp_shader::emit::Shader::heap_handle`),
             // and an index past a smaller heap read what the host had after
-            // it. Under vkd3d-proton that stopped the card (an MMU fault in
-            // the draw of PS_DecorationBlend, whose title heap has 128
-            // samplers; its breadcrumbs named the draw). The slots past the
+            // it, which stops the card (PS_DecorationBlend's title heap has
+            // 128 samplers). The slots past the
             // title's hold a plain sampler.
             let size = count.max(SAMPLERS);
             match make(size) {
@@ -1628,7 +1583,6 @@ impl HostHeap {
             dynamic,
             dynamic_base,
             sampler,
-            amd: larp_shader::emit::host_is_amd(),
             heap_view: Default::default(),
             made: crate::renderopt::Made::new(count as usize),
             made_ready: (0..count).map(|_| std::sync::atomic::AtomicU64::new(0)).collect(),
@@ -3125,17 +3079,8 @@ impl HostHeap {
             self.make_null_of_kind(index, saved);
             return;
         }
-        if self.amd {
-            let was_buffer = !self.sampler && self.mirrored_buffer(index);
-            let old = (old_key != 0 && old_key != REMADE_AWAY)
-                .then(|| view_at(old_key as u32, (old_key >> 32) as u32))
-                .flatten();
-            self.note_buffer(index, None);
-            self.make_null(index, old.as_ref(), was_buffer);
-        } else {
-            self.make_null(index, None, false);
-            self.note_buffer(index, None);
-        }
+        self.make_null(index);
+        self.note_buffer(index, None);
     }
 
     /// Whether title slot `index` holds a host resource for what it shows.
@@ -3222,27 +3167,11 @@ impl HostHeap {
         self.changed.contains(index)
     }
 
-    fn mirrored_buffer(&self, index: u32) -> bool {
-        if index >= self.count {
-            return false;
-        }
-        match &self.mirror {
-            Some(mirror) => mirror.is_buffer(index),
-            None => self.buffers.contains(index),
-        }
-    }
-
-    /// Count frees immediately. A held slot stays in the buffer pass until
-    /// the return to the title pool invalidates the slot and its metadata.
-    pub(crate) fn buffer_slot_freed(&self, index: u32, held: bool) {
+    /// The title freed slot `index`: one that held a buffer view is looked
+    /// at again by the next buffer pass.
+    pub(crate) fn buffer_slot_freed(&self, index: u32) {
         use std::sync::atomic::Ordering::Relaxed;
         FREED_SLOTS[0].fetch_add(1, Relaxed);
-        if held {
-            if self.mirrored_buffer(index) {
-                FREED_SLOTS[1].fetch_add(1, Relaxed);
-            }
-            return;
-        }
         if index >= self.count || self.mirror.as_ref().is_some_and(|m| !m.is_buffer(index)) {
             return;
         }
@@ -3287,7 +3216,7 @@ impl HostHeap {
         if let Some((_, strides)) = &self.strides {
             let stride = stride_from_elements(elements);
             let kind = kind_from_elements(elements);
-            let stride_val = stride_word(stride, kind, matches!(view, Some(View::Constant(..))), self.amd);
+            let stride_val = stride_word(stride, kind);
             write_stride_with(Some(strides), self.mirror.as_deref(), index, stride_val);
         }
         update_buffer_membership(
@@ -3355,7 +3284,7 @@ impl HostHeap {
     /// buffer null `kind` ([`null_of_kind`]).
     fn make_null_of_kind(&self, index: u32, kind: u8) {
         let Some(shape) = null_of_kind(kind, self.write_cpu(index)) else {
-            self.make_null(index, None, false);
+            self.make_null(index);
             return;
         };
         self.publish_slot(index);
@@ -3372,23 +3301,13 @@ impl HostHeap {
     }
 
     /// Makes slot `index` read nothing: a null view, or a plain sampler.
-    fn make_null(&self, index: u32, old: Option<&View>, was_buffer: bool) {
+    fn make_null(&self, index: u32) {
         if self.sampler {
             if let Some(slot) = self.sampler_made.get(index as usize) {
                 slot.store(0, std::sync::atomic::Ordering::Relaxed);
             }
             self.null_sampler(index);
             self.set_slot_shape(index, 0);
-        } else if let Some(old) = old {
-            // The title object can already be gone. Use the recorded slot
-            // class, never its former resource pointer, to choose the null.
-            let shape = write_null(old, self.write_cpu(index), |_| was_buffer);
-            self.publish_slot(index);
-            self.set_slot_shape(index, shape);
-        } else if was_buffer {
-            null_buffer_view(self.write_cpu(index));
-            self.publish_slot(index);
-            self.set_slot_shape(index, 11);
         } else {
             null_view(self.write_cpu(index));
             self.publish_slot(index);
@@ -3975,13 +3894,11 @@ impl HostHeap {
     /// views are made only for draws ([`By::Draw`] and [`By::HeapPass`]),
     /// which also copy their data: a host copy is made on first use.
     pub(crate) fn mirror_by(&self, index: u32, handle: u64, by: By) -> Option<View> {
-        self.make_from(index, handle, by, false, None).recorded_view()
+        self.make_from(index, handle, by, false, None)
     }
 
-    /// Report the hold under the same slot lock that judged the record.
-    /// A second check after unlocking could race the return to the pool.
     #[cfg(test)]
-    pub(crate) fn mirror_for_heap_pass(&self, index: u32, handle: u64) -> Mirrored {
+    pub(crate) fn mirror_for_heap_pass(&self, index: u32, handle: u64) -> Option<View> {
         self.make_from(index, handle, By::HeapPass, false, None)
     }
 
@@ -3995,11 +3912,11 @@ impl HostHeap {
         &self,
         index: u32,
         handle: u64,
-    ) -> (Mirrored, Option<WatchedBufferCopy>) {
+    ) -> (Option<View>, Option<WatchedBufferCopy>) {
         let (made, watched) = self.make_from_inner(index, handle, By::HeapPass, false, None, true);
         match made {
             // (With the copy given the slot was made on it just now.)
-            Mirrored::Resolved(Some(view)) if watched.is_none() && slots_follow() => {
+            Some(view) if watched.is_none() && slots_follow() => {
                 self.follow_copy(index, handle, view)
             }
             made => (made, watched),
@@ -4020,23 +3937,23 @@ impl HostHeap {
     /// wrote the record again: for an object it loads once, until the next
     /// load. The slot waits first ([`Follow`]), so no list reads the new copy
     /// before it holds the title's bytes.
-    fn follow_copy(&self, index: u32, handle: u64, view: View) -> (Mirrored, Option<WatchedBufferCopy>) {
+    fn follow_copy(&self, index: u32, handle: u64, view: View) -> (Option<View>, Option<WatchedBufferCopy>) {
         let found = match buffer_copy_watched(&view) {
             Ok(Some(found)) => found,
-            Ok(None) => return (Mirrored::Resolved(Some(view)), None),
+            Ok(None) => return (Some(view), None),
             // No memory for its copy now. The pass keeps nothing of the slot
             // then, so no change of its memory names it: it is looked at
             // again at the next pass.
             Err(_) => {
                 queue_buffer_change(&self.changed, index, None);
-                return (Mirrored::Resolved(Some(view)), None);
+                return (Some(view), None);
             }
         };
         let Some((copy, address, len)) = &found.0 else {
-            return (Mirrored::Resolved(Some(view)), Some(found));
+            return (Some(view), Some(found));
         };
         if self.shows_copy(index, copy) {
-            return (Mirrored::Resolved(Some(view)), Some(found));
+            return (Some(view), Some(found));
         }
         let due = FOLLOWING.lock().unwrap_or_else(|e| e.into_inner()).due(
             (self.paging_id, index),
@@ -4047,7 +3964,7 @@ impl HostHeap {
         );
         if !due {
             queue_buffer_change(&self.changed, index, None);
-            return (Mirrored::Resolved(Some(view)), Some(found));
+            return (Some(view), Some(found));
         }
         let empty = !self.kept_title.contains(index);
         let again = self.make_from_inner(index, handle, By::HeapPass, true, None, true);
@@ -4085,7 +4002,7 @@ impl HostHeap {
     /// another texture now (kept on it by a hold, `crate::texevents::hold`):
     /// any making of the record makes the slot, and a record of no view
     /// makes it null.
-    fn make_from(&self, index: u32, handle: u64, by: By, again: bool, batch: Option<&mut RemakeBatch>) -> Mirrored {
+    fn make_from(&self, index: u32, handle: u64, by: By, again: bool, batch: Option<&mut RemakeBatch>) -> Option<View> {
         self.make_from_inner(index, handle, by, again, batch, false).0
     }
 
@@ -4097,7 +4014,7 @@ impl HostHeap {
         again: bool,
         batch: Option<&mut RemakeBatch>,
         want_watched: bool,
-    ) -> (Mirrored, Option<WatchedBufferCopy>) {
+    ) -> (Option<View>, Option<WatchedBufferCopy>) {
         let _zone = larp_tracy::zone_fine!("views: mirror a title slot");
         let for_draw = matches!(by, By::Draw | By::HeapPass);
         // Diagnostics: the title slots device calls write (they must lie
@@ -4122,7 +4039,7 @@ impl HostHeap {
                     "host view heap: a title slot past its end, not made"
                 );
             }
-            return (Mirrored::Resolved(None), None);
+            return (None, None);
         }
         // Revalidate after the generation lookup. A concurrent remake clears
         // ready before replacing the descriptor and republishes only on success.
@@ -4139,7 +4056,7 @@ impl HostHeap {
                 {
                     #[cfg(feature = "diagnostics")]
                     drawstat::add(drawstat::LOOKED, 1);
-                    return (Mirrored::Resolved(Some(view)), None);
+                    return (Some(view), None);
                 }
             }
         }
@@ -4155,7 +4072,7 @@ impl HostHeap {
                     && self.made_ready[index as usize].load(std::sync::atomic::Ordering::Acquire) == key
                     && let Some(view) = view_at(i, generation)
                 {
-                    return (Mirrored::Resolved(Some(view)), None);
+                    return (Some(view), None);
                 }
             }
         }
@@ -4188,10 +4105,7 @@ impl HostHeap {
         // the slot.
         let current = if view.is_some() { key } else { 0 };
         if (again || made.get() != current) && crate::texevents::freed_held(handle, view.as_ref(), for_draw) {
-            return (Mirrored::Resolved(view), None);
-        }
-        if self.amd && view.is_none() && crate::slotfree::waits(handle) {
-            return (Mirrored::Held, None);
+            return (view, None);
         }
         let Some(view) = view else {
             // Not a view of ours (never written, or of a resource the
@@ -4273,16 +4187,16 @@ impl HostHeap {
                 self.clear_stale(&mut made, index);
                 crate::texevents::not_shown(handle);
             } else {
-                if for_draw || (by == By::Drain && self.amd) {
-                    // A deferred view can have a stride or CBV marker even
-                    // when it never got a made key or a retained resource.
+                if for_draw {
+                    // A deferred view can have a stride even when it never
+                    // got a made key or a retained resource.
                     self.note_buffer(index, None);
                 }
                 if !for_draw {
                     crate::texevents::not_held(handle);
                 }
             }
-            return (Mirrored::Resolved(None), None);
+            return (None, None);
         };
         let mut watched = None;
         // The words the slot was made from, copied into it while it shows a
@@ -4336,7 +4250,7 @@ impl HostHeap {
                             #[cfg(feature = "diagnostics")]
                             super::RECORDS[super::REMADE_KEPT].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         }
-                        return (Mirrored::Resolved(Some(view)), None);
+                        return (Some(view), None);
                     }
                     crate::texevents::Hold::Make(m, found) => (making, judged) = (m, Some(found)),
                 }
@@ -4369,12 +4283,12 @@ impl HostHeap {
             }
             let res_is_buffer = (!event).then_some(res_buffer_bytes.is_some());
             // Clear an old stride before a texture replaces the buffer.
-            // Publish a live stride only after installing the new view: on
-            // Radeon, and with the mirror (`LARP_OPT_VIEW_MIRROR`), so no
-            // wave reads a texture still in the slot as a buffer (ordering
-            // from larp-more-better v0.6.1, GPL-3.0-or-later).
+            // With the mirror (`LARP_OPT_VIEW_MIRROR`) publish a live stride
+            // only after installing the new view, so no wave reads a texture
+            // still in the slot as a buffer (ordering from larp-more-better
+            // v0.6.1, GPL-3.0-or-later).
             let elements = view_elements(&view);
-            let publish_late = (self.amd || self.mirror.is_some())
+            let publish_late = self.mirror.is_some()
                 && (matches!(view, View::Constant(..)) || elements.is_some());
             if !publish_late {
                 self.note_buffer_with(index, Some((&view, by)), elements, res_is_buffer);
@@ -4608,13 +4522,13 @@ impl HostHeap {
             if publication.is_err() && by == By::HeapPass {
                 // Drop any old pick. Looking up the copy again here could
                 // associate a new upload with the neutral descriptor.
-                return (Mirrored::Resolved(None), None);
+                return (None, None);
             }
             if want_watched && !paged {
                 watched = watched_from_found(&view, made_found, res_buffer_bytes);
             }
         }
-        (Mirrored::Resolved(Some(view)), watched)
+        (Some(view), watched)
     }
 
     /// Skips the heap's making lock when the sampler already shows this record.
@@ -6415,9 +6329,8 @@ fn buffer_uav_inner(
 /// view), `unordered` which of the two it is. The console takes a view of
 /// a mip its texture does not have; the host makes a view of memory that
 /// is not the texture's, and a shader that reads or writes through it
-/// stops the card (under vkd3d-proton an MMU fault and a submission that
-/// never ends; breadcrumbs named a dispatch of CS_MinMaxDilate5x5 with
-/// seven unordered access views of two 128x512 textures).
+/// stops the card (a dispatch of CS_MinMaxDilate5x5 with seven unordered
+/// access views of two 128x512 textures).
 pub(crate) fn in_texture(texture: &ID3D12Resource, words: &[u32; 10], at: usize, unordered: bool) -> bool {
     // SAFETY: a live resource.
     let d = unsafe { texture.GetDesc() };
@@ -6908,7 +6821,7 @@ fn make_inner(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> MakeResult<MadeVi
             };
             // Serialize creation with live render-scale rewrites and track the
             // unadjusted descriptor so pre-DLSS samplers get updated when
-            // DLSS/FSR/XeSS initializes.
+            // DLSS initializes.
             crate::sampler::write_native(at, &raw, || {
                 let desc = crate::mip_bias::adjust(raw);
                 // SAFETY: a slot of our sampler heap.
@@ -8122,7 +8035,6 @@ mod tests {
         assert_eq!((misses, hits, memo.occupied.len()), (2, 0, 1));
     }
 
-    #[cfg(windows)]
     #[test]
     #[ignore = "isolated D3D12 device with LARP_COPY_MEMO=1 and LARP_OBJECT_DIRECT=0"]
     fn copy_memo_refusal_remains_retryable_inside_a_real_bind_scope() {
@@ -8369,7 +8281,6 @@ mod tests {
         assert!(matches!(sampler, Ok(None)));
     }
 
-    #[cfg(windows)]
     #[test]
     #[ignore = "requires an isolated D3D12 device and queued object uploads"]
     fn heap_pass_retries_a_real_failed_upload_without_a_record_change() {
@@ -8454,14 +8365,6 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_mirror_reports_the_record_even_when_the_descriptor_is_held() {
-        assert!(Mirrored::Held.recorded_view().is_none());
-        assert!(Mirrored::Resolved(None).recorded_view().is_none());
-        let live = Mirrored::Resolved(Some(View::Constant(256, 64)));
-        assert!(matches!(live.recorded_view(), Some(View::Constant(256, 64))));
-    }
-
-    #[test]
     fn a_slot_follows_another_copy_once_the_lists_from_before_have_run() {
         let mut following = Following::new();
         let waiting = |f: &Following| f.waits.keys().copied().collect::<Vec<_>>();
@@ -8523,22 +8426,16 @@ mod tests {
     }
 
     #[test]
-    fn stride_word_distinguishes_amd_constants_from_null_without_losing_flags() {
-        use larp_shader::emit::{SLOT_STRIDE_CBV, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS};
-        for amd in [false, true] {
-            assert_eq!(stride_word(None, 0, false, amd), 0);
-            for bytes in [1, 4, 16, 2048] {
-                for flags in [0, VIEW_INTEGER, VIEW_INTEGER | VIEW_SIGNED] {
-                    let word = stride_word(Some(bytes), flags, false, amd);
-                    assert_eq!(word & VIEW_STRIDE_BITS, bytes);
-                    assert_eq!(word & !VIEW_STRIDE_BITS, flags);
-                    assert_ne!(word & VIEW_STRIDE_BITS, SLOT_STRIDE_CBV);
-                }
+    fn stride_word_keeps_the_stride_and_the_flags() {
+        use larp_shader::emit::{VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS};
+        assert_eq!(stride_word(None, 0), 0);
+        for bytes in [1, 4, 16, 2048] {
+            for flags in [0, VIEW_INTEGER, VIEW_INTEGER | VIEW_SIGNED] {
+                let word = stride_word(Some(bytes), flags);
+                assert_eq!(word & VIEW_STRIDE_BITS, bytes);
+                assert_eq!(word & !VIEW_STRIDE_BITS, flags);
             }
         }
-        assert_eq!(stride_word(None, 0, true, false), 0);
-        assert_eq!(stride_word(None, 0, true, true), SLOT_STRIDE_CBV);
-        assert_eq!(SLOT_STRIDE_CBV & (VIEW_INTEGER | VIEW_SIGNED), 0);
     }
 
     #[test]
@@ -8970,15 +8867,6 @@ mod tests {
         assert_eq!(s.clear_range_count(3, 4), 1);
         assert_eq!(s.take(1), Some(3));
         assert_eq!(s.take(1), None);
-    }
-
-    #[test]
-    fn portable_layout_on_wine_and_radeon() {
-        assert!(super::probe_large_heap(false, false, None));
-        assert!(!super::probe_large_heap(false, true, None));
-        assert!(super::probe_large_heap(false, true, Some("1")));
-        assert!(!super::probe_large_heap(true, false, None));
-        assert!(!super::probe_large_heap(true, true, Some("1")));
     }
 
     #[test]
