@@ -1,0 +1,4 @@
+# The shader cache's identity hashes these files, string literals included:
+# with CRLF, a build would not reuse shaders that an LF build prepared.
+crates/larp-shader/src/** text eol=lf
+crates/larp-gpu/src/shader_cache.rs text eol=lf

@@ -1,0 +1,11 @@
+# The fixed camera flight of the runtime (docs/benchmark-route.md): open
+# country, the city and a fast road, 60 s each. It starts from the save and the
+# steps of the boat route, so it needs golden-boat/ and --settle 175. The title
+# loads that save again 341 s after the start or later: one lap that counts ends
+# before that, more do not. A folder golden-flight/ with a save in free roam
+# comes first; its [menu] and [world] steps then belong here instead of [from].
+# No --seconds, but --laps.
+[from]
+boat
+[route]
+fly flight

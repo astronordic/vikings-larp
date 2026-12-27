@@ -1,0 +1,61 @@
+# The boat at the start of "Just Like Paradise", standing still in the open
+# world. Needs golden-boat/. Holding A skips the scenes, but the talk in the
+# office cannot be skipped. Run with --settle 175.
+[menu]
+45s press A 200
+[world]
++1s press A 150
++2s down A
++6s up A
++10s press A 150
++11s down A
++15s up A
++19s press A 150
++20s down A
++24s up A
++28s press A 150
++29s down A
++33s up A
++37s press A 150
++38s down A
++42s up A
++46s press A 150
++47s down A
++51s up A
++55s press A 150
++56s down A
++60s up A
++64s press A 150
++65s down A
++69s up A
++73s press A 150
++74s down A
++78s up A
++82s press A 150
++83s down A
++87s up A
++91s press A 150
++92s down A
++96s up A
++100s press A 150
++101s down A
++105s up A
++109s press A 150
++110s down A
++114s up A
++118s press A 150
++119s down A
++123s up A
++127s press A 150
++128s down A
++132s up A
++136s press A 150
++137s down A
++141s up A
++145s press A 150
++146s down A
++150s up A
++154s press A 150
++155s down A
++159s up A
+[route]

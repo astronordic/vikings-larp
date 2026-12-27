@@ -1,0 +1,5 @@
+# The still scene at the prologue's window: the saved game reaches it on its
+# own about 110 s after the world is drawn. Run with --settle 170.
+[menu]
+45s press A 200
+[route]
