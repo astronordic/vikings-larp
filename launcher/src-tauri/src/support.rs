@@ -107,34 +107,47 @@ impl Anonymizer {
     fn clean_line(&self, line: &str) -> String {
         let mut out = line.to_owned();
         for prefix in &self.profiles {
-            out = replace_ci(&out, prefix, "<USER>");
+            out = replace(&out, prefix, "<USER>", false);
         }
         for name in &self.names {
-            out = replace_word_ci(&out, name, "<USER>");
+            out = replace(&out, name, "<USER>", true);
         }
         redact_secrets(&out)
     }
 }
 
-/// ASCII case-insensitive replacement (paths and user names on Windows).
-fn replace_ci(text: &str, needle: &str, with: &str) -> String {
+/// `text` without case, and for each byte of that the place in `text` of the letter it came from.
+/// A letter can have another length in lower case. Both forms of the Greek s become one.
+fn fold(text: &str) -> (String, Vec<usize>) {
+    let mut folded = String::with_capacity(text.len());
+    let mut from = Vec::with_capacity(text.len() + 1);
+    for (at, letter) in text.char_indices() {
+        folded.extend(letter.to_lowercase().map(|c| if c == 'ς' { 'σ' } else { c }));
+        from.resize(folded.len(), at);
+    }
+    from.push(text.len());
+    (folded, from)
+}
+
+/// Case-insensitive replacement (paths and user names on Windows), of whole words alone with `words`.
+fn replace(text: &str, needle: &str, with: &str, words: bool) -> String {
+    let needle = fold(needle).0;
     if needle.is_empty() {
         return text.to_owned();
     }
-    let lower = text.to_lowercase();
-    if lower.len() != text.len() {
-        // Non-ASCII case folding changed byte offsets: fall back to exact case.
-        return text.replace(needle, with);
-    }
+    let (folded, from) = fold(text);
+    let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
-    for (at, _) in lower.match_indices(needle) {
-        if at < last {
+    for (at, _) in folded.match_indices(&needle) {
+        let (start, end) = (from[at], from[at + needle.len()]);
+        let alone = (start == 0 || !is_word_byte(bytes[start - 1])) && (end == bytes.len() || !is_word_byte(bytes[end]));
+        if start < last || (words && !alone) {
             continue;
         }
-        out.push_str(&text[last..at]);
+        out.push_str(&text[last..start]);
         out.push_str(with);
-        last = at + needle.len();
+        last = end;
     }
     out.push_str(&text[last..]);
     out
@@ -142,29 +155,6 @@ fn replace_ci(text: &str, needle: &str, with: &str) -> String {
 
 fn is_word_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.'
-}
-
-fn replace_word_ci(text: &str, needle: &str, with: &str) -> String {
-    let lower = text.to_lowercase();
-    if needle.is_empty() || lower.len() != text.len() {
-        return text.to_owned();
-    }
-    let bytes = text.as_bytes();
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0;
-    for (at, _) in lower.match_indices(needle) {
-        let end = at + needle.len();
-        let before = at == 0 || !is_word_byte(bytes[at - 1]);
-        let after = end == bytes.len() || !is_word_byte(bytes[end]);
-        if at < last || !before || !after {
-            continue;
-        }
-        out.push_str(&text[last..at]);
-        out.push_str(with);
-        last = end;
-    }
-    out.push_str(&text[last..]);
-    out
 }
 
 fn looks_secret(key: &str) -> bool {
@@ -615,6 +605,15 @@ mod tests {
         );
         assert_eq!(a.clean("logged in as Jane.Doe today"), "logged in as <USER> today");
         assert_eq!(a.clean(r"D:\Games\jane.doe\x"), r"D:\Games\<USER>\x");
+    }
+
+    #[test]
+    fn a_letter_that_changes_length_in_lower_case_hides_nothing() {
+        let a = Anonymizer::new(Some("C:\\Users\\\u{130}brahim"), Some("\u{130}brahim"));
+        assert_eq!(a.clean("c:\\users\\\u{130}BRAHIM\\x.log of \u{130}brahim"), "<USER>\\x.log of <USER>");
+        assert_eq!(anon().clean("\u{130} C:\\Users\\Jane.Doe\\x, jane.doe"), "\u{130} <USER>\\x, <USER>");
+        let greek = Anonymizer::new(None, Some("\u{39d}\u{3af}\u{3ba}\u{3bf}\u{3c2}"));
+        assert_eq!(greek.clean("\u{39d}\u{38a}\u{39a}\u{39f}\u{3a3}"), "<USER>");
     }
 
     #[test]

@@ -763,10 +763,24 @@ fn recover(root: &Path, launched: Option<&Path>) -> Result<()> {
 
 pub fn recover_installation() -> Result<()> {
     let exe = std::env::current_exe()?;
-    let root = exe.parent().context("Missing install directory")?;
+    recover_in(exe.parent().context("Missing install directory")?, &exe)
+}
+
+/// The same for the folder of the configured `vikings-larp.exe`, which an update goes to. Reads the
+/// configuration as it is: loading it can move the path.
+pub fn recover_runtime(base: &Path, launcher: &Path) -> Result<()> {
+    let Ok(saved) = fs::read(base.join("launcher-config.json")) else { return Ok(()) };
+    let config: Config = serde_json::from_slice(&saved)?;
+    match config.paths.larp_exe.parent() {
+        Some(root) if root.is_absolute() => recover_in(root, launcher),
+        _ => Ok(()),
+    }
+}
+
+fn recover_in(root: &Path, launcher: &Path) -> Result<()> {
     if root.join(JOURNAL).try_exists()? {
         let _lock = install_lock(root)?;
-        recover(root, Some(&exe)).context("Restoring an interrupted vikings-larp update")?;
+        recover(root, Some(launcher)).context("Restoring an interrupted vikings-larp update")?;
     }
     Ok(())
 }
@@ -1287,6 +1301,27 @@ mod tests {
         assert!(!root.join(JOURNAL).exists());
         let _lock = install_lock(root).unwrap();
         assert!(install_lock(root).is_err());
+    }
+
+    #[test]
+    fn an_update_of_a_runtime_in_another_folder_is_recovered_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, runtime, launcher) = (dir.path().join("base"), dir.path().join("runtime"), dir.path().join("launcher.exe"));
+        fs::create_dir_all(&base).unwrap();
+        fs::create_dir_all(&runtime).unwrap();
+        fs::write(&launcher, b"old launcher").unwrap();
+        recover_runtime(&base, &launcher).unwrap();
+        let core = runtime.join("vikings-larp.exe");
+        fs::write(&core, b"original").unwrap();
+        let mut config = Config::default();
+        config.paths.larp_exe = core.clone();
+        config.save(&base).unwrap();
+        recover_runtime(&base, &launcher).unwrap();
+        plan_rollback(&runtime, &sha_hex(b"next"), &[PathBuf::from("vikings-larp.exe")]).unwrap();
+        fs::write(&core, b"incomplete").unwrap();
+        recover_runtime(&base, &launcher).unwrap();
+        assert_eq!(fs::read(&core).unwrap(), b"original");
+        assert!(!runtime.join(JOURNAL).exists());
     }
 
     #[test]

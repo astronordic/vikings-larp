@@ -110,16 +110,54 @@ pub fn command(path: impl AsRef<std::ffi::OsStr>) -> Command {
     command
 }
 
+/// PowerShell ends a single-quoted text at a curly quote too, and takes each
+/// kind doubled for the character itself.
 fn ps_single_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
+    let mut quoted = String::from("'");
+    for c in text.chars() {
+        if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
+            quoted.push(c);
+        }
+        quoted.push(c);
+    }
+    quoted + "'"
+}
+
+/// `local` is the player's `%LOCALAPPDATA%`. The password of the prompt can be
+/// another account's, and the program then has that account's. A refused prompt
+/// must stop the script: the exit code of no process is 0.
+fn nvprofile_script(exe: &Path, root: &Path, local: Option<&Path>) -> String {
+    let arguments = local.map_or_else(
+        || "nvprofile".to_owned(),
+        |local| format!("nvprofile --dxcache \"{}\"", local.join(r"vikings-larp\dxcache").display()),
+    );
+    format!(
+        "$ErrorActionPreference = 'Stop'; $p = Start-Process -FilePath {} -ArgumentList {} -WorkingDirectory {} -Verb RunAs -Wait -PassThru; exit $p.ExitCode",
+        ps_single_quote(&exe.to_string_lossy()),
+        ps_single_quote(&arguments),
+        ps_single_quote(&root.to_string_lossy()),
+    )
+}
+
+/// Whether `vikings-larp nvprofile` ended with `code` for want of administrator
+/// rights: for all settings (2), or for the driver's cache settings alone (4).
+fn nvprofile_needs_administrator(code: Option<i32>) -> bool {
+    matches!(code, Some(2 | 4))
+}
+
+/// The player's `%LOCALAPPDATA%` for [`nvprofile_script`]; none with a
+/// `LARP_CACHE_DIR` of their own, where the program leaves the driver's cache
+/// alone and an explicit folder would overrule that.
+fn nvprofile_local(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    if var("LARP_CACHE_DIR").is_some() {
+        return None;
+    }
+    var("LOCALAPPDATA").filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
 pub(crate) fn run_nvprofile_elevated(exe: &Path, root: &Path) -> bool {
-    let script = format!(
-        "$p = Start-Process -FilePath {} -ArgumentList 'nvprofile' -WorkingDirectory {} -Verb RunAs -Wait -PassThru; exit $p.ExitCode",
-        ps_single_quote(&exe.to_string_lossy()),
-        ps_single_quote(&root.to_string_lossy()),
-    );
+    let local = nvprofile_local(|name| std::env::var_os(name));
+    let script = nvprofile_script(exe, root, local.as_deref());
     command("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
         .status()
@@ -156,7 +194,7 @@ fn warn_foreign_shaders(config: &Config, root: &Path, output: &mut Output) {
 }
 
 /// Silently ensures the NVIDIA driver shader-heap profile is registered for
-/// `vodka.exe` before launching Play; prompts UAC once only when exit code 2
+/// `vodka.exe` before launching Play; prompts UAC once only when the exit code
 /// indicates the profile needs administrator privileges to be created/updated.
 fn ensure_nvprofile(exe: &Path, root: &Path, output: &mut Output) {
     if !exe.is_file() || !crate::hardware::cards().iter().any(|(_, card)| card.VendorId == crate::hardware::NVIDIA) {
@@ -169,7 +207,7 @@ fn ensure_nvprofile(exe: &Path, root: &Path, output: &mut Output) {
             return;
         }
     };
-    if status.code() == Some(2) {
+    if nvprofile_needs_administrator(status.code()) {
         output.message("Applying NVIDIA driver shader profile (UAC prompt)…");
         output.note("NVIDIA driver shader heap profile needs one-time administrator approval.");
         if run_nvprofile_elevated(exe, root) {
@@ -986,7 +1024,7 @@ impl Runner {
             Ok(report) if kind == Kind::Profile && report.exit.code() == Some(3) => {
                 ("NVIDIA shader profile needs no changes".into(), false)
             }
-            Ok(report) if kind == Kind::Profile && report.exit.code() == Some(2) => {
+            Ok(report) if kind == Kind::Profile && nvprofile_needs_administrator(report.exit.code()) => {
                 ("NVIDIA shader profile requires administrator rights".into(), true)
             }
             Ok(report) => (diagnose_exit(kind, report, root, data_dir, unstable_hardware), true),
@@ -1023,7 +1061,7 @@ impl Runner {
         };
         let report = self.execute(first, output)?;
         if kind == Kind::Profile
-            && report.exit.code() == Some(2)
+            && nvprofile_needs_administrator(report.exit.code())
             && !self.active.lock().unwrap().cancelled
         {
             output.message("Applying NVIDIA shader profile (UAC prompt)…");
@@ -1450,6 +1488,47 @@ fn diagnose_cpp_exception(kind: Kind, crash_tail: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_curly_apostrophe_does_not_end_a_quoted_path() {
+        // PowerShell takes each of these for a single quote.
+        assert_eq!(
+            ps_single_quote("a'b\u{2018}c\u{2019}d\u{201a}e\u{201b}f"),
+            "'a''b\u{2018}\u{2018}c\u{2019}\u{2019}d\u{201a}\u{201a}e\u{201b}\u{201b}f'"
+        );
+    }
+
+    /// A refused prompt ends `Start-Process` as a missing program does, without asking anybody.
+    #[test]
+    fn an_elevated_call_that_did_not_start_is_no_success() {
+        let missing = Path::new(r"C:\nowhere\vikings-larp-missing.exe");
+        let run = |script: &str| {
+            command("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", script]).stderr(Stdio::null()).status().unwrap()
+        };
+        assert_eq!(run(&nvprofile_script(missing, Path::new(r"C:\"), None).replace("-Verb RunAs ", "")).code(), Some(1));
+        let fix = crate::pcsetup::elevated_script("exit 0").replace("powershell.exe -Verb RunAs", r"C:\nowhere\missing.exe");
+        assert!(fix.contains("nowhere"));
+        assert_eq!(run(&fix).code(), Some(1));
+    }
+
+    /// The administrator's password can be another account's: the program then
+    /// runs as that account and must be told the player's folder.
+    #[test]
+    fn the_elevated_profile_is_written_for_the_player_s_account() {
+        let (exe, root) = (Path::new(r"C:\O'Neil\vikings-larp.exe"), Path::new(r"C:\O'Neil"));
+        let script = nvprofile_script(exe, root, Some(Path::new(r"C:\Users\O'Neil Doe\AppData\Local")));
+        assert!(
+            script.contains(r#"-ArgumentList 'nvprofile --dxcache "C:\Users\O''Neil Doe\AppData\Local\vikings-larp\dxcache"' "#),
+            "{script}"
+        );
+        assert!(nvprofile_script(exe, root, None).contains("-ArgumentList 'nvprofile' "));
+        let local = |name: &str| (name == "LOCALAPPDATA").then(|| r"C:\Local".into());
+        assert_eq!(nvprofile_local(local), Some(PathBuf::from(r"C:\Local")));
+        assert_eq!(nvprofile_local(|name| local(name).or((name == "LARP_CACHE_DIR").then(|| r"D:\cache".into()))), None);
+        for (code, needs) in [(Some(0), false), (Some(1), false), (Some(2), true), (Some(3), false), (Some(4), true), (None, false)] {
+            assert_eq!(nvprofile_needs_administrator(code), needs, "{code:?}");
+        }
+    }
 
     #[test]
     fn sunset_theme_reaches_the_overlay_as_the_sunset_preset() {

@@ -233,9 +233,10 @@ pub(super) struct Menu {
 
 impl Default for Menu {
     fn default() -> Self {
-        // settings::install runs before the first title block. Resolve the active
+        // settings::install runs before the first title block. Resolve the coming
         // backend on every TAA apply so a later fallback restores the saved 0.
-        larp_game::settings::set_external_upscaler_query(|| dlss::wanted() && dlss::answers());
+        // `answers` is the old one until the frame reset after a change here.
+        larp_game::settings::set_external_upscaler_query(dlss::external_requested);
         Self {
             open: false,
             page: PICTURE_PAGE,
@@ -799,6 +800,8 @@ fn poll(s: &mut State, held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         } else {
             s.menu.open = true;
             s.menu.swallow = None;
+            // A button held since before is no click.
+            s.menu.mouse_held = click::held();
             show(s);
         }
         return true;
@@ -1282,9 +1285,34 @@ impl super::Opt {
     fn menu_when(&self, live: bool) -> When {
         if self.def.key == "global_illumination_quality" {
             When::Start("changing GI during play can cause moving lights")
+        } else if self.held().is_some() && self.trees_patched_next_start() {
+            When::Start("trees above the title's own quality need a patch made at the start")
         } else {
             self.when(live)
         }
+    }
+
+    /// The file's number, where it has one.
+    fn saved(&self) -> Option<f64> {
+        self.wanted.map(|i| self.def.choices[i].value)
+    }
+
+    /// The number the title gets in place of the saved one, where the layer holds it.
+    fn held(&self) -> Option<f64> {
+        let saved = self.saved().filter(|_| self.def.target.in_block() && self.env.is_none())?;
+        super::effective_block_value(self.def.key, Some(saved), self.title).filter(|v| (v - saved).abs() > 1e-4)
+    }
+
+    /// [`super::trees_asked`] is true at the next start by this option.
+    fn trees_patched_next_start(&self) -> bool {
+        matches!(self.def.key, "tree_quality" | "imposter_quality")
+            && self.saved().is_some_and(|v| v >= super::TREES_ABOVE)
+    }
+
+    /// [`Opt::held`] where the next start does not change it. The global
+    /// illumination says it in [`Opt::running_text`].
+    fn held_for_good(&self) -> Option<f64> {
+        self.held().filter(|_| self.def.key != "global_illumination_quality" && !self.trees_patched_next_start())
     }
 
     fn running_text(&self) -> String {
@@ -1357,12 +1385,16 @@ fn change(s: &mut State, o: usize, to: Pick) {
         }
         (None, When::Start(why)) => format!("at the next start ({why})"),
     };
+    let when = opt.held_for_good().map_or(when, |v| format!("held at {}", opt.number(v)));
     println!(
         "settings       menu: {} {} -> {}, {when}; {saved}",
         def.key,
         was,
         opt.text(to)
     );
+    if def.target == Target::Upscaler && opt.running == to {
+        super::upscaler_changed(&mut s.opts);
+    }
 }
 
 fn wrap(text: &str, width: usize) -> Vec<String> {
@@ -1819,7 +1851,13 @@ fn show(s: &mut State) {
             }
             (None, None) => {
                 spans.push(span(VALUE_AT, opt.text(opt.wanted), Tone::Value));
-                let (w, t) = when_text(opt.menu_when(s.live));
+                let (w, t) = match opt.held_for_good() {
+                    Some(v) => (format!("held at {}", opt.number(v)), Tone::Fixed),
+                    None => {
+                        let (w, t) = when_text(opt.menu_when(s.live));
+                        (w.to_owned(), t)
+                    }
+                };
                 spans.push(span(WHEN_AT, w, t));
             }
         }
@@ -1875,6 +1913,11 @@ fn show(s: &mut State) {
                 };
                 ("Applies now and saves to settings.ini. Launch overrides still take priority.".into(), Tone::Now, status.into())
             }
+            _ if let Some(v) = o.held_for_good() => (
+                format!("Saved, but the title gets {}: the layer holds this option for a known problem. The log says which.", o.number(v)),
+                Tone::Fixed,
+                super::ours_status(o.def),
+            ),
             _ => {
                 let when = o.menu_when(s.live);
                 let tone = if matches!(when, When::Now | When::Reset) {
@@ -2829,6 +2872,34 @@ mod tests {
         show(&mut s);
         assert_ne!(s.menu.limiter_seen, u64::MAX);
         overlay::hide();
+    }
+
+    #[test]
+    fn a_choice_the_layer_holds_is_not_said_to_take_effect() {
+        let mut s = menu_with_options();
+        let mut set = |key: &str, value: f64, title: f64| {
+            let o = s.opts.iter_mut().find(|o| o.def.key == key).unwrap();
+            o.wanted = o.def.choices.iter().position(|c| c.value == value);
+            assert!(o.wanted.is_some(), "{key}");
+            o.title = Some(title);
+            (o.held_for_good(), matches!(o.menu_when(true), When::Start(_)))
+        };
+        for key in [
+            "rt_directional_shadows",
+            "directional_screen_space_shadow_quality",
+            "vrs_enabled",
+            "volumetrics_raymarch_resolution_unclamped",
+        ] {
+            assert_eq!(set(key, 1.0, 0.0), (Some(0.0), false), "{key}");
+            assert_eq!(set(key, 0.0, 0.0), (None, false), "{key}");
+        }
+        assert_eq!(set("tree_tessellation_enabled", 1.0, 0.0), (Some(0.0), true));
+        // Under the title's own `low` only `high` gets the patch at the next start.
+        for key in ["tree_quality", "imposter_quality"] {
+            assert_eq!(set(key, 1.0, 0.0), (Some(0.0), false), "{key}");
+            assert_eq!(set(key, 2.0, 0.0), (None, true), "{key}");
+            assert_eq!(set(key, 0.0, 0.0), (None, false), "{key}");
+        }
     }
 
     #[test]

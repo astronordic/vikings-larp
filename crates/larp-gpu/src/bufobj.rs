@@ -674,7 +674,8 @@ pub(crate) fn line(frames: f64) {
 
 /// An upload of the bytes of the object at `[start, start + len)` found no
 /// upload memory (counted; said at 1, 2, 4, 8 ...). At a lock's close its
-/// copy keeps the old bytes until the next close; a first use asks again.
+/// copy keeps the old bytes until they go up at a later frame
+/// (`crate::shadow::send_owed`); a first use asks again.
 pub(crate) fn no_upload(start: u64, len: u64) {
     if let Some(n) = crate::nth_said(&EVER[NO_UPLOAD]) {
         tracing::warn!(

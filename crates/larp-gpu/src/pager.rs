@@ -1029,6 +1029,33 @@ fn resolve_unlocked_stream_budget(
 /// card pressure); 0 when none applied.
 static UNLOCK_FROM: AtomicU64 = AtomicU64::new(0);
 
+/// Writes `target` over the pool budget `own` at `budget`, scales the category
+/// budgets at `categories` (0: none) with it, and has the `0x20CF700` detour
+/// clamp from here on. Each category budget before and after.
+///
+/// # Safety
+/// `budget` is a live `u64` and `categories` zero or [`CATEGORIES`] of them,
+/// which nothing else uses meanwhile.
+pub unsafe fn raise_stream_pool(budget: usize, categories: usize, own: u64, target: u64) -> [[u64; 2]; CATEGORIES] {
+    let mut scaled = [[0u64; 2]; CATEGORIES];
+    if categories != 0 {
+        for (i, c) in scaled.iter_mut().enumerate() {
+            let at = (categories + i * 8) as *mut u64;
+            // SAFETY: the caller's category budgets.
+            unsafe {
+                c[0] = at.read_volatile();
+                c[1] = ((u128::from(c[0]) * u128::from(target) / u128::from(own)) as u64) & !0xFFFF;
+                at.write_volatile(c[1]);
+            }
+        }
+    }
+    // SAFETY: the caller's pool budget.
+    unsafe { (budget as *mut u64).write_volatile(target) };
+    UNLOCK_FROM.store(own, Relaxed);
+    STREAM_POOL_UNLOCK_APPLIED.store(true, Ordering::Release);
+    scaled
+}
+
 /// Raises the pool's budget and its categories by [`resolve_unlocked_stream_budget`]
 /// (in the pager's init, before any hand-out). True if it did.
 fn unlock_stream_pool(reserved: u64) -> bool {
@@ -1055,22 +1082,8 @@ fn unlock_stream_pool(reserved: u64) -> bool {
     let Some(target) = resolve_unlocked_stream_budget(asked, own, reserved, physical, clamp, stream_pool_16g_cap_enabled()) else {
         return false;
     };
-    let mut categories = [[0u64; 2]; CATEGORIES];
-    if t.categories != 0 {
-        for (i, c) in categories.iter_mut().enumerate() {
-            let at = (t.categories + i * 8) as *mut u64;
-            // SAFETY: the title's ten category budgets in its mapped image, during the pager's init.
-            unsafe {
-                c[0] = at.read_volatile();
-                c[1] = ((u128::from(c[0]) * u128::from(target) / u128::from(own)) as u64) & !0xFFFF;
-                at.write_volatile(c[1]);
-            }
-        }
-    }
-    // SAFETY: the title's pool budget in its mapped image, during the pager's init.
-    unsafe { (t.budget as *mut u64).write_volatile(target) };
-    UNLOCK_FROM.store(own, Relaxed);
-    STREAM_POOL_UNLOCK_APPLIED.store(true, Ordering::Release);
+    // SAFETY: the title's pool budget and category budgets in its mapped image, during the pager's init.
+    let categories = unsafe { raise_stream_pool(t.budget, t.categories, own, target) };
     let mb = |i: usize| categories.iter().map(|c| format!("{:.1}", c[i] as f64 / 1048576.0)).collect::<Vec<_>>().join(", ");
     tracing::info!(
         "streamed memory: pool budget unlocked from {} MB to {} MB (LARP_STREAM_POOL_12G, card {} MB, arena {} MB, \

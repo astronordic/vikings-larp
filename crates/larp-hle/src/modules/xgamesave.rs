@@ -204,8 +204,38 @@ fn current(dir: &Path) -> std::io::Result<Option<Version>> {
         return Ok(Some(Version { dir: path, highest, name, display, blobs, blob_sizes }));
     }
     if highest == 0 { Ok(None) } else {
-        Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "no complete committed save version"))
+        Err(std::io::Error::new(std::io::ErrorKind::InvalidData, Damaged))
     }
+}
+
+/// The error of [`current`] for a container whose every version was read and
+/// is incomplete: not one that a later try could cure.
+#[derive(Debug)]
+struct Damaged;
+
+impl std::fmt::Display for Damaged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no complete committed save version")
+    }
+}
+
+impl std::error::Error for Damaged {}
+
+fn is_damaged(e: &std::io::Error) -> bool {
+    e.get_ref().is_some_and(|e| e.is::<Damaged>())
+}
+
+/// Renames a damaged container's folder to one both save scanners ignore, so
+/// the slot can be used again. Nothing in it is changed or removed: what is
+/// left of the save can still be recovered by hand.
+fn set_damaged_aside(dir: &Path) -> std::io::Result<()> {
+    let aside = free_name(dir, "damaged")?;
+    rename_patiently(dir, &aside, RENAME_PATIENCE)?;
+    tracing::warn!(
+        kept = %aside.file_name().unwrap_or_default().to_string_lossy(),
+        "game save: a damaged save was set aside, its slot starts anew"
+    );
+    Ok(())
 }
 
 /// The version of container `name` in `dir`; none for a missing container
@@ -521,14 +551,20 @@ impl Update {
     /// Apply as one new version. Returning releases the turn before
     /// publishing status, which can run title code immediately.
     fn apply(&self, _turn: order::Turn<'_>) -> HRESULT {
+        let mut damaged = false;
         let mut current = match current(&self.dir) {
             Ok(v) => v,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) if is_damaged(&e) => {
+                damaged = true;
+                None
+            }
             Err(e) => return io_error!("load_update_base", e),
         };
         // A temporary failure at provider open must not let a partial update
         // establish a new, empty base that shadows the unresolved legacy save.
-        if current.is_none() && let Some(root) = self.dir.parent() {
+        // One beside a damaged save was shadowed by it and stays so.
+        if current.is_none() && !damaged && let Some(root) = self.dir.parent() {
             let legacy = match legacy_dir(root, &self.name) {
                 Ok(path) => path,
                 Err(e) => return io_error!("find_legacy", e),
@@ -583,6 +619,16 @@ impl Update {
         let display = self.display.as_deref();
         let display = display.or(current.as_ref().map(|v| v.display.as_str()));
         let Some(number) = current.as_ref().map_or(Some(1), |v| v.highest.checked_add(1)) else { return NO_ACCESS };
+        if damaged {
+            // An old folder this slot hid would become its save again if the
+            // commit below failed.
+            if let Err(e) = quarantine_legacy(root, &self.name, &self.dir) {
+                return io_error!("quarantine_legacy", e);
+            }
+            if let Err(e) = set_damaged_aside(&self.dir) {
+                return io_error!("set_damaged_aside", e);
+            }
+        }
         if let Err(e) = commit(&self.dir, number, &self.name, display.unwrap_or(""), &blobs) {
             return io_error!("commit_update", e);
         }
@@ -592,6 +638,64 @@ impl Update {
         }
         S_OK
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_damaged_slot_is_set_aside_whole_and_can_be_saved_to_and_deleted() {
+    // In a process of its own: each warning is given once in a process, and
+    // other tests wait for theirs.
+    const CHILD: &str = "LARP_TEST_DAMAGED_SAVE";
+    if std::env::var_os(CHILD).is_none() {
+        let test = concat!(module_path!(), "::a_damaged_slot_is_set_aside_whole_and_can_be_saved_to_and_deleted");
+        let test = test.split_once("::").unwrap().1;
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"), "{child:?}");
+        return;
+    }
+    let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let root = std::env::temp_dir().join(format!("larp-damaged-{}-{unique}", std::process::id()));
+    let dir = container_dir(&root, "test");
+    let damage = |data: &[u8]| {
+        commit(&dir, 7, "test", "", &[("a", Source::Data(data)), ("b", Source::Data(b"lost"))]).unwrap();
+        std::fs::remove_file(dir.join("v7/1")).unwrap();
+    };
+    let c = Container { dir: dir.clone(), name: "test".into() };
+    let update = |data: &[u8]| Update {
+        dir: dir.clone(), name: "test".into(), display: None,
+        changes: vec![("a".into(), Some(data.to_vec()))],
+    };
+
+    damage(b"first");
+    // One that does not fit leaves the damaged save where it is.
+    assert_eq!(update(&vec![0; MAX_UPDATE + 1]).submit(), UPDATE_TOO_BIG);
+    assert!(dir.join("v7/0").is_file());
+    // A folder of the old format it hid does not come back in its place.
+    let old = root.join("test");
+    std::fs::create_dir(&old).unwrap();
+    std::fs::write(old.join("a"), b"old").unwrap();
+    assert_eq!(update(b"new").submit(), S_OK);
+    assert!(!old.exists());
+    assert_eq!(std::fs::read(dir.with_extension("legacy").join("a")).unwrap(), b"old");
+    assert_eq!(read(&c, None).unwrap(), [("a".to_owned(), b"new".to_vec())]);
+    assert_eq!(std::fs::read(dir.with_extension("damaged").join("v7/0")).unwrap(), b"first");
+
+    std::fs::remove_dir_all(&dir).unwrap();
+    damage(b"second");
+    assert_eq!(delete(&root, "test"), S_OK);
+    assert!(!dir.exists());
+    assert!(summaries(&root).is_empty());
+    // Both are still there, the earlier one untouched.
+    for (extension, data) in [("damaged", b"first".as_slice()), ("damaged.1", b"second")] {
+        let kept = dir.with_extension(extension).join("v7");
+        assert_eq!(std::fs::read(kept.join("0")).unwrap(), data);
+        assert!(kept.join("manifest").is_file());
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(test)]
@@ -1069,7 +1173,6 @@ fn legacy_dir(root: &Path, name: &str) -> std::io::Result<Option<PathBuf>> {
 /// This happens first: a failed rename cannot lose the committed version.
 fn quarantine_legacy(root: &Path, name: &str, dir: &Path) -> std::io::Result<()> {
     use std::fs;
-    use std::io::ErrorKind;
 
     let Some(old) = legacy_dir(root, name)? else {
         return Ok(());
@@ -1084,33 +1187,45 @@ fn quarantine_legacy(root: &Path, name: &str, dir: &Path) -> std::io::Result<()>
     if !has_blob {
         return Ok(()); // Leave a folder with only unrelated files in place.
     }
-    let mut backup = dir.with_extension("legacy");
+    fs::rename(&old, free_name(dir, "legacy")?)?;
+    Ok(())
+}
+
+/// `dir` with `extension`, numbered where that name is taken.
+fn free_name(dir: &Path, extension: &str) -> std::io::Result<PathBuf> {
+    let mut path = dir.with_extension(extension);
     let mut suffix = 0_u64;
     loop {
-        match fs::symlink_metadata(&backup) {
-            Err(e) if e.kind() == ErrorKind::NotFound => break,
+        match std::fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(path),
             Err(e) => return Err(e),
             Ok(_) => {
                 suffix += 1;
-                backup = dir.with_extension(format!("legacy.{suffix}"));
+                path = dir.with_extension(format!("{extension}.{suffix}"));
             }
         }
     }
-    fs::rename(&old, &backup)?;
-    Ok(())
 }
 
 /// Deletes a container: renamed away (one step), then removed.
 fn delete(root: &Path, name: &str) -> HRESULT {
     let _saves = saves_lock();
     let dir = container_dir(root, name);
+    let mut damaged = false;
     let committed = match current_named(&dir, name) {
         Ok(version) => version.is_some(),
+        Err(e) if is_damaged(&e) => {
+            damaged = true;
+            false
+        }
         Err(e) => return io_error!("load_delete_base", e),
     };
     // A legacy-only slot may have failed to migrate at provider open.
     if let Err(e) = quarantine_legacy(root, name, &dir) {
         return io_error!("quarantine_legacy", e);
+    }
+    if damaged && let Err(e) = set_damaged_aside(&dir) {
+        return io_error!("set_damaged_aside", e);
     }
     if !committed {
         return S_OK;

@@ -200,6 +200,30 @@ fn parse_reg_value(text: &str, name: &str) -> Option<String> {
     })
 }
 
+/// The text of value `name` under `key` of the player's own part of the registry. `reg.exe` prints in
+/// the console's code page, where a name with other letters than ASCII is not found again.
+fn user_text(key: &str, name: &str) -> Option<String> {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+    use windows::core::HSTRING;
+    let mut data = [0u16; 512];
+    let mut size = size_of_val(&data) as u32;
+    // SAFETY: writes at most `size` bytes to `data`, and says how many with the terminator.
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            &HSTRING::from(key),
+            &HSTRING::from(name),
+            RRF_RT_REG_SZ,
+            None,
+            Some(data.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    }
+    .ok()
+    .ok()?;
+    Some(String::from_utf16_lossy(&data[..size as usize / 2]).trim_end_matches('\0').to_owned())
+}
+
 fn dword(data: &str) -> Option<u32> {
     u32::from_str_radix(data.trim().trim_start_matches("0x"), 16).ok()
 }
@@ -213,12 +237,16 @@ fn processes() -> Vec<String> {
         .collect()
 }
 
+pub(crate) fn elevated_script(script: &str) -> String {
+    let inner = script.replace('\'', "''");
+    format!(
+        "$ErrorActionPreference = 'Stop'; $p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile','-NonInteractive','-Command','{inner}'; exit $p.ExitCode"
+    )
+}
+
 /// Runs `script` in an elevated PowerShell (one UAC prompt) and waits for it.
 fn elevated_powershell(script: &str) -> Result<()> {
-    let inner = script.replace('\'', "''");
-    let outer = format!(
-        "$p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile','-NonInteractive','-Command','{inner}'; exit $p.ExitCode"
-    );
+    let outer = elevated_script(script);
     let status = command("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &outer])
         .status()
@@ -357,7 +385,7 @@ enum Pagefile {
     None,
     /// System managed (on some drive, or on all of them).
     Managed,
-    /// Fixed sizes: the largest maximum in MB.
+    /// Fixed sizes: the maximums of all drives in MB, which Windows adds up.
     Custom(u64),
 }
 
@@ -366,16 +394,16 @@ fn parse_pagefile(data: &str) -> Pagefile {
     if entries.is_empty() {
         return Pagefile::None;
     }
-    let mut largest = 0;
+    let mut total = 0;
     for entry in entries {
         let parts: Vec<&str> = entry.split_whitespace().collect();
         let sizes: Vec<u64> = parts.iter().skip(1).filter_map(|p| p.parse().ok()).collect();
         if entry.starts_with('?') || sizes.is_empty() || sizes.iter().all(|&s| s == 0) {
             return Pagefile::Managed;
         }
-        largest = largest.max(*sizes.last().unwrap_or(&0));
+        total += sizes.last().unwrap_or(&0);
     }
-    Pagefile::Custom(largest)
+    Pagefile::Custom(total)
 }
 
 fn extract_drive(entry: &str) -> Option<String> {
@@ -596,18 +624,24 @@ fn check_nvprofile(facts: &Facts, exe: &Path, root: &Path) -> Option<Check> {
     if facts.vendor != hardware::NVIDIA || !exe.is_file() {
         return None;
     }
-    let title = "NVIDIA shader cache profile";
     let code = within(command(exe).current_dir(root).arg("nvprofile"), HELPER_LIMIT).ok()?.code();
-    Some(match code {
+    Some(nvprofile_result(code))
+}
+
+fn nvprofile_result(code: Option<i32>) -> Check {
+    let title = "NVIDIA shader cache profile";
+    match code {
         Some(0) => Check::new("nvprofile", title, Status::Ok, "The driver's shader heap is raised for vikings-larp.exe (fewer 0x887A0005 device resets)."),
         Some(2) => Check::new("nvprofile", title, Status::Warn, "The driver's shader heap is at its default 512 MB: 8 GB cards can hit 0x887A0005 device resets.")
             .fix("Apply NVIDIA profile", true, false),
+        Some(4) => Check::new("nvprofile", title, Status::Warn, "The driver's shader heap is raised, but its shader cache settings for vikings-larp.exe are not set.")
+            .fix("Apply NVIDIA profile", true, false),
         _ => Check::new("nvprofile", title, Status::Info, "Could not be checked."),
-    })
+    }
 }
 
 fn gpu_pref_value(exe: &Path) -> Option<String> {
-    reg_value(GPU_PREFS_KEY, &exe.to_string_lossy())
+    user_text(GPU_PREFS_KEY.strip_prefix(r"HKCU\")?, &exe.to_string_lossy())
 }
 
 fn check_gpu_preference(facts: &Facts, exe: &Path) -> Option<Check> {
@@ -863,9 +897,6 @@ const SIDECARS: &[(&str, &[u8])] = bundled_sidecars!(
     "7c649c422f6208e4.pixel.cbvs",
     "7c649c422f6208e4.pixel.srvs",
     "7c649c422f6208e4.pixel.tsrvs",
-    "7e39ed4b99383eeb.pixel.cbvs",
-    "7e39ed4b99383eeb.pixel.srvs",
-    "7e39ed4b99383eeb.pixel.tsrvs",
     "7ec122fc9eedf367.compute.views",
     "804b342cb4b9d1e9.compute.cbvs",
     "804b342cb4b9d1e9.compute.srvs",
@@ -1763,20 +1794,41 @@ pub fn import_saves(source: &Path, data_dir: &Path) -> Result<String> {
     let title = data_dir.join(TITLE);
     fs::create_dir_all(&title)?;
     let to = title.join("saves");
+    // Whole before anything of the player's moves. A failed copy removes itself.
+    let staged = tempfile::Builder::new().prefix(".saves-import-").tempdir_in(&title)?;
+    let new = staged.path().join("saves");
+    let copied = copy_tree(&from, &new).context("Copying the saves")?;
     let mut note = String::new();
+    let mut kept = None;
     if to.exists() {
         let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let backup = title.join(format!("saves-backup-{stamp}"));
         fs::rename(&to, &backup).with_context(|| format!("Backing up {}", to.display()))?;
         note = format!(" Your previous vikings-larp saves were kept in {}.", backup.display());
+        kept = Some(backup);
     }
-    let copied = copy_tree(&from, &to).context("Copying the saves")?;
+    if let Err(error) = fs::rename(&new, &to) {
+        if let Some(backup) = kept {
+            fs::rename(&backup, &to).with_context(|| format!("Your previous saves are in {}", backup.display()))?;
+        }
+        return Err(error).context("Copying the saves");
+    }
     Ok(format!("Imported {copied} save files.{note}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_raised_shader_heap_is_not_said_to_be_at_its_default() {
+        let not_raised = nvprofile_result(Some(2));
+        assert!(not_raised.status == Status::Warn && not_raised.detail.contains("512 MB"));
+        let folder_only = nvprofile_result(Some(4));
+        assert!(folder_only.status == Status::Warn && !folder_only.detail.contains("512 MB"), "{}", folder_only.detail);
+        assert_eq!((folder_only.fix, folder_only.admin), (Some("Apply NVIDIA profile"), true));
+        assert!(nvprofile_result(Some(0)).status == Status::Ok && nvprofile_result(Some(1)).status == Status::Info);
+    }
 
     #[test]
     fn presets_follow_vram() {
@@ -1792,7 +1844,7 @@ mod tests {
         assert_eq!(parse_pagefile(r"?:\pagefile.sys"), Pagefile::Managed);
         assert_eq!(parse_pagefile(r"C:\pagefile.sys 0 0"), Pagefile::Managed);
         assert_eq!(parse_pagefile(r"C:\pagefile.sys 16 4096"), Pagefile::Custom(4096));
-        assert_eq!(parse_pagefile(r"C:\pagefile.sys 1024 2048\0D:\pagefile.sys 8192 32768"), Pagefile::Custom(32768));
+        assert_eq!(parse_pagefile(r"C:\pagefile.sys 1024 2048\0D:\pagefile.sys 8192 32768"), Pagefile::Custom(34816));
         assert_eq!(parse_pagefile(""), Pagefile::None);
         // Issue #236: configured non-C: managed pagefile drive is respected instead of assuming C:.
         assert_eq!(managed_pagefile_drives(r"g:\pagefile.sys 0 0", None, "C:"), vec!["G:"]);
@@ -1892,6 +1944,19 @@ mod tests {
         assert_eq!(dword("0x2"), Some(2));
         let text = "    F:\\Games\\vodka.exe    REG_SZ    GpuPreference=2;\r\n";
         assert_eq!(parse_reg_value(text, "F:\\Games\\vodka.exe").as_deref(), Some("GpuPreference=2;"));
+    }
+
+    #[test]
+    fn a_registry_value_is_found_by_any_name() {
+        let key = format!(r"Software\vikings-larp-test-{}", std::process::id());
+        let name = "C:\\Jogos\\A\u{e7}\u{e3}o \u{130}\\vikings-larp.exe";
+        let reg = |args: &[&str]| assert!(command("reg.exe").args(args).stdout(Stdio::null()).status().unwrap().success());
+        let full = format!(r"HKCU\{key}");
+        reg(&["add", &full, "/v", name, "/t", "REG_SZ", "/d", "GpuPreference=2;", "/f"]);
+        let found = user_text(&key, name);
+        reg(&["delete", &full, "/f"]);
+        assert_eq!(found.as_deref(), Some("GpuPreference=2;"));
+        assert_eq!(user_text(&key, name), None);
     }
 
     #[test]
@@ -2026,6 +2091,28 @@ mod tests {
         assert!(vodka.join(TITLE).join("saves").join("0009000000000001").is_dir());
         let backups = fs::read_dir(vodka.join(TITLE)).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("saves-backup-")).count();
         assert_eq!(backups, 1);
+    }
+
+    #[test]
+    fn a_failed_saves_import_leaves_the_saves_as_they_were() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let (source, own) = (temp.path().join("larp"), temp.path().join("own"));
+        let (from, title) = (source.join(TITLE).join("saves"), own.join(TITLE));
+        fs::create_dir_all(&from).unwrap();
+        fs::write(from.join("a"), b"new").unwrap();
+        fs::write(from.join("b"), b"new").unwrap();
+        fs::create_dir_all(title.join("saves")).unwrap();
+        fs::write(title.join("saves").join("a"), b"own").unwrap();
+        // Another program holds one of the files.
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(from.join("b")).unwrap();
+        assert!(import_saves(&source, &own).is_err());
+        assert_eq!(fs::read(title.join("saves").join("a")).unwrap(), b"own");
+        assert_eq!(fs::read_dir(&title).unwrap().count(), 1);
+        drop(held);
+        import_saves(&source, &own).unwrap();
+        assert_eq!(fs::read(title.join("saves").join("b")).unwrap(), b"new");
+        assert_eq!(fs::read_dir(&title).unwrap().count(), 2);
     }
 
     #[test]

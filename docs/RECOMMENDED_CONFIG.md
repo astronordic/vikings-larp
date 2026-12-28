@@ -14,9 +14,9 @@ You do **not** need to set these manually — they are on by default (all remain
 - **Smoothness defaults:** hybrid P/E-core thread policy (`HybridAuto`), spin-then-yield lock handling, queue submissions on a thread of their own (`LARP_SUBMIT_AHEAD`, `=0` turns it off), and `LARP_REFLEX_FRAME_LIMIT=0` so Reflex does not fight the frame cap.
 - **8–12 GB VRAM safety:** refusal parking (`LARP_REFUSAL_PARK=1`), `< 10 GiB` alias-pool sharing, bounded single-retry OOM commit give-back, `< 15 GiB` texheap-hole guard, and `< 9.5 GiB` Ray Reconstruction deferral under Frame Generation.
 - **Visual & stability guards:** live pre-DLSS `mip_bias` rewriting, DLSS SR/RR transparency masking, automatic DLSS-G pause while F10 is open, visual clamps against broken `[untested]` shadow/VRS/foliage toggles, and crash/WDDM paging-stall watchdogs.
-- **Submission & memory fast paths:** `LARP_HEAP_DIRECT`, `LARP_OBJECT_DEDUP`, `LARP_QUAD_VARIANT_WAIT`, `LARP_TEXTURE_AT_CACHE`, `LARP_MIP_HEAP_INDEX`, `LARP_DSTORAGE_PREFETCH`, `LARP_RT_BATCH_COPIES`, `LARP_RT_PARALLEL`, and lock-free 64 KiB shadow radix table (`LARP_SHADOW_RADIX`).
+- **Submission & memory fast paths:** `LARP_HEAP_DIRECT`, `LARP_OBJECT_DEDUP`, `LARP_TEXTURE_AT_CACHE`, `LARP_MIP_HEAP_INDEX`, `LARP_DSTORAGE_PREFETCH`, `LARP_RT_BATCH_COPIES`, `LARP_RT_PARALLEL`, and lock-free 64 KiB shadow radix table (`LARP_SHADOW_RADIX`).
 
-*(Experimental flags — `VODKA_SCOPED_BARRIERS`, `LARP_TWIN_OPT`, `LARP_FINITE_BLOOM`, `LARP_DEFER_LISTS` — are **off by default** and opt-in only. `LARP_TWIN_FAST` and `LARP_HEAP_RECOVER` act by themselves only in limited cases unless you set them.)*
+*(Experimental flags — `VODKA_SCOPED_BARRIERS`, `LARP_TWIN_OPT`, `LARP_FINITE_BLOOM`, `LARP_DEFER_LISTS`, `LARP_QUAD_VARIANT_WAIT` — are **off by default** and opt-in only. `LARP_TWIN_FAST` and `LARP_HEAP_RECOVER` act by themselves only in limited cases unless you set them.)*
 
 ---
 
@@ -24,8 +24,8 @@ You do **not** need to set these manually — they are on by default (all remain
 
 | Variable | Recommended / Note | Purpose |
 |---|---|---|
-| `LARP_SUBRENDER_WORKERS` | `5` or `auto` | Override automatic 8/5 recording worker selection |
-| `LARP_SHADER_REPLACE` | `0` | Kill switch to disable all replacement shaders for troubleshooting |
+| `LARP_SUBRENDER_WORKERS` | `5` or `auto` | Override automatic 8/5 recording worker selection. Only when `vikings-larp.exe` is started directly: Play sets it from the launcher's **CPU Profile** |
+| `LARP_SHADER_REPLACE` | `0` | Kill switch to disable all replacement shaders for troubleshooting. Only when `vikings-larp.exe` is started directly: Play sets the launcher's Shader Replacements folder |
 | `LARP_PIPELINE_BANNER` | `startup` | Shows pipeline compilation progress at startup only |
 | `LARP_HITCH_MS` | `65` *(default)* | Logs a detailed breakdown when a frame takes longer than this many ms (`0` to disable) |
 

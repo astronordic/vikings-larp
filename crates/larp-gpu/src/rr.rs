@@ -83,14 +83,25 @@ pub fn ask(on: Option<bool>) {
 }
 
 pub fn asked() -> bool {
-    match ASKED_OVERRIDE.load(Relaxed) {
-        1 => false,
+    asked_with(ASKED_OVERRIDE.load(Relaxed), beer_armed(), || {
+        static ENV: OnceLock<bool> = OnceLock::new();
+        *ENV.get_or_init(|| env_flag("LARP_RR").or_else(|| env_flag("DARNER_RR")).unwrap_or(false))
+    })
+}
+
+fn asked_with(over: u8, beer: bool, env: impl FnOnce() -> bool) -> bool {
+    match over {
+        // A boot armed for Beer RR has no other denoiser: off waits for the restart.
+        1 => beer,
         2 => true,
-        _ => {
-            static ENV: OnceLock<bool> = OnceLock::new();
-            *ENV.get_or_init(|| env_flag("LARP_RR").or_else(|| env_flag("DARNER_RR")).unwrap_or(false))
-        }
+        _ => env(),
     }
+}
+
+/// Whether this boot traces raw reflections for Ray Reconstruction alone: the
+/// title's own denoisers are patched out until the restart.
+fn beer_armed() -> bool {
+    crate::rrraw::state::boot_mode()
 }
 
 pub(crate) fn ready() -> bool {
@@ -106,6 +117,20 @@ const RR_MIN_BUDGET: u64 = 19 << 29; // 9.5 GiB
 /// last held, so recoveries that come and go do not make and drop the NGX
 /// feature over and over (the same 15 s as the DLSS SR backoff).
 const RR_DEFER_HOLD_MS: u64 = 15_000;
+
+/// Under this much dedicated memory a card's budget is under
+/// [`RR_MIN_BUDGET`]: 10 GB and less.
+const BEER_MIN_CARD: u64 = 21 << 29; // 10.5 GiB
+
+/// Whether this card may have to defer Ray Reconstruction, which Beer RR
+/// cannot do without. An unknown size (0) is none.
+pub fn card_too_small_for_beer() -> bool {
+    too_small_for_beer(forced(), crate::cardmem::dedicated_bytes())
+}
+
+fn too_small_for_beer(force: bool, dedicated: u64) -> bool {
+    !force && dedicated != 0 && dedicated < BEER_MIN_CARD
+}
 
 static VRAM_DEFERRED: AtomicBool = AtomicBool::new(false);
 static VRAM_DEFERRALS: AtomicU64 = AtomicU64::new(0);
@@ -139,10 +164,11 @@ fn defer_step(deferred: bool, cond: bool, now_ms: u64, last_held_ms: u64) -> (bo
 /// The VRAM guard: on a card whose
 /// dedicated budget is under 9.5 GiB, Ray Reconstruction is deferred while
 /// frame generation runs or the card recovers from a spill; the frame then
-/// takes DLSS SR and the title's own spatial denoiser. Looked at once per
+/// takes DLSS SR and the title's own spatial denoiser. Never on a boot armed
+/// for Beer RR, which has no such denoiser. Looked at once per
 /// frame; lock-free, as [`ready`] runs under `cardmem`'s look lock.
 fn vram_deferred() -> bool {
-    if forced() {
+    if forced() || beer_armed() {
         return false;
     }
     let frame = crate::frame::current();
@@ -182,6 +208,9 @@ pub fn status() -> String {
     }
     if GIVEN_UP.load(Relaxed) {
         return "Fell back to DLSS SR after driver refusals.".to_owned();
+    }
+    if ASKED_OVERRIDE.load(Relaxed) == 1 && beer_armed() {
+        return "On until the game restarts: Max Ray Tracing needs it.".to_owned();
     }
     if !asked() {
         return "Off (DLSS Super Resolution active).".to_owned();
@@ -428,7 +457,8 @@ impl View {
         if !(rotation_rows && no_translation && transposed) {
             return None;
         }
-        let position = [w(48), w(49), w(50)];
+        // The title keeps the eye negated there.
+        let position = [-w(48), -w(49), -w(50)];
         if !position.iter().all(|p| p.is_finite()) {
             return None;
         }
@@ -981,6 +1011,24 @@ mod tests {
     }
 
     #[test]
+    fn beer_needs_a_card_that_never_defers_ray_reconstruction() {
+        const GIB: u64 = 1 << 30;
+        assert!(too_small_for_beer(false, 8 * GIB));
+        assert!(too_small_for_beer(false, 10 * GIB), "its budget is some 9.3 GiB");
+        assert!(!too_small_for_beer(false, 11 * GIB));
+        assert!(!too_small_for_beer(false, 0), "an unknown size refuses nothing");
+        assert!(!too_small_for_beer(true, 8 * GIB), "LARP_RR_FORCE=1 overrides");
+    }
+
+    #[test]
+    fn ray_reconstruction_stays_on_until_the_restart_of_a_beer_boot() {
+        assert!(!asked_with(1, false, || true));
+        assert!(asked_with(1, true, || false));
+        assert!(asked_with(2, false, || false));
+        assert!(asked_with(0, false, || true) && !asked_with(0, false, || false));
+    }
+
+    #[test]
     fn idle_guides_go_once_a_fallback_run_and_after_a_scene_change_only() {
         // Short fallbacks (a camera cut, a frame or two without the G-buffer)
         // keep the targets; a sustained run lets them go exactly once.
@@ -1116,9 +1164,9 @@ mod tests {
         }
         words[16] = 1.0f32.to_bits();
         words[21] = 1.0f32.to_bits();
-        words[48] = pos[0].to_bits();
-        words[49] = pos[1].to_bits();
-        words[50] = pos[2].to_bits();
+        words[48] = (-pos[0]).to_bits();
+        words[49] = (-pos[1]).to_bits();
+        words[50] = (-pos[2]).to_bits();
 
         let view = View::of_constants(&words).expect("valid camera constants");
         let p = [pos[0], pos[1], pos[2], 1.0f32];

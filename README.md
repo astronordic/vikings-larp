@@ -50,12 +50,12 @@ Builds do not update themselves. To enable the updater, set `VIKINGS_LARP_UPDATE
 
 | Topic | |
 |---|---|
-| Recommended settings | [docs/RECOMMENDED_CONFIG.md](docs/RECOMMENDED_CONFIG.md) |
-| Mods | [docs/mods.md](docs/mods.md) |
-| Frame Warp | [docs/frame-warp.md](docs/frame-warp.md) |
-| Discord Rich Presence | [docs/discord-rpc.md](docs/discord-rpc.md) |
-| Benchmark route | [docs/benchmark-route.md](docs/benchmark-route.md) |
-| Replay and picture comparison | [docs/gpu-replay.md](docs/gpu-replay.md), [docs/cpu-replay.md](docs/cpu-replay.md), [docs/visual-regression.md](docs/visual-regression.md) |
+| Recommended settings | [docs/RECOMMENDED_CONFIG.md](https://github.com/astronordic/vikings-larp-win64/blob/main/docs/RECOMMENDED_CONFIG.md) |
+| Mods | [docs/mods.md](https://github.com/astronordic/vikings-larp-win64/blob/main/docs/mods.md) |
+| Frame Warp | [docs/frame-warp.md](https://github.com/astronordic/vikings-larp-win64/blob/main/docs/frame-warp.md) |
+| Discord Rich Presence | [docs/discord-rpc.md](https://github.com/astronordic/vikings-larp-win64/blob/main/docs/discord-rpc.md) |
+| Benchmark route | [docs/benchmark-route.md](https://github.com/astronordic/vikings-larp-win64/blob/main/docs/benchmark-route.md) |
+| Replay and picture comparison | [docs/gpu-replay.md](https://github.com/astronordic/vikings-larp-win64/blob/main/docs/gpu-replay.md), [docs/cpu-replay.md](https://github.com/astronordic/vikings-larp-win64/blob/main/docs/cpu-replay.md), [docs/visual-regression.md](https://github.com/astronordic/vikings-larp-win64/blob/main/docs/visual-regression.md) |
 
 ## License
 

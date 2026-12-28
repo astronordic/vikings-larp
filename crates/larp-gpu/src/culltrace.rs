@@ -13,7 +13,7 @@
 //! - draws that asked for part of the 2x2 quad (the title's quad sample mask,
 //!   its screen-door fades) and were drawn whole because the quad mask
 //!   variant was still being made (`draw::State::quad_pipeline`;
-//!   they wait by default, `LARP_QUAD_VARIANT_WAIT=0` does not, `LARP_QUAD_PREWARM` makes it ahead);
+//!   `LARP_QUAD_VARIANT_WAIT=1` waits for it, `LARP_QUAD_PREWARM` makes it ahead);
 //! - draws whose quad mask enables no pixel and that are not recorded (the
 //!   title's own intent: counted for completeness, nothing is lost);
 //! - quad mask variants queued ahead by `LARP_QUAD_PREWARM`;

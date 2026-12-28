@@ -32,7 +32,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\build-release.ps1') -Destination $packager
     foreach ($file in @('LICENSE', 'ATTRIBUTION.md', 'README.md', 'scripts/get-runtimes.ps1', 'crates/larp-ultrawide/CREDITS.txt',
         'crates/larp-gpu/d3d12ma/LICENSE.txt', 'crates/larp-gpu/d3d12ma/NOTICES.txt', 'crates/larp-gpu/src/nis/LICENSE.txt', 'crates/larp-gpu/LICENSE-AMD.txt',
-        'third-party/opus-1.5.2/COPYING', 'third-party/libdeflate-1.27/COPYING', 'launcher/src/fonts/OFL-Unbounded.txt',
+        'licenses/THIRD-PARTY.txt', 'third-party/opus-1.5.2/COPYING', 'third-party/libdeflate-1.27/COPYING', 'launcher/src/fonts/OFL-Unbounded.txt',
         'launcher/src/fonts/OFL.txt', 'launcher/src/fonts/LICENSE-Yellowtail.txt')) {
         Set-FixtureFile $file 'fixture'
     }
@@ -40,6 +40,7 @@ try {
     $lock = 'launcher/src-tauri/Cargo.lock'
     Set-FixtureFile 'launcher/src-tauri/Cargo.toml' "[package]`n$package"
     Set-FixtureFile $lock "version = 4`n[[package]]`n$package"
+    Set-FixtureFile 'Cargo.toml' "[workspace]`nmembers = []`n[workspace.package]`nedition = `"2024`"`nversion = `"1.2.2`"`n[workspace.dependencies]`nx = `"1.2.3`""
     Set-FixtureFile 'launcher/package.json' '{"version":"1.2.3"}'
     Set-FixtureFile 'launcher/src-tauri/tauri.conf.json' '{"version":"1.2.3"}'
     Set-FixtureFile 'CHANGELOG.md' "## Unreleased`n## 1.2.3 - Example"
@@ -68,6 +69,8 @@ try {
     Set-FixtureFile 'dist/vikings-larp-win64/README.md' 'old folder'
     $setup = Join-Path $fixture 'dist\vikings-larp-Setup.exe'
     $zip = Join-Path $fixture 'dist\vikings-larp-win64.zip'
+    Assert-PackageFailure 'Versions disagree: Cargo\.toml=1\.2\.2'
+    Set-FixtureFile 'Cargo.toml' "[workspace.package]`nversion = `"1.2.3`""
     # A missing installer tool must be diagnosed before dist is touched, even
     # in a checkout whose name contains wildcard characters.
     $oldNsis = $env:MAKENSIS
@@ -143,7 +146,7 @@ try {
             'CHANGELOG.md', 'scripts/get-runtimes.ps1', 'licenses/D3D12MA-LICENSE.txt',
             'licenses/D3D12MA-NOTICES.txt', 'licenses/VI-Ultrawide-CREDITS.txt', 'licenses/AMD-LICENSE.txt', 'licenses/NIS-LICENSE.txt',
             'licenses/Opus-LICENSE.txt', 'licenses/libdeflate-LICENSE.txt', 'licenses/Unbounded-LICENSE.txt',
-            'licenses/Archivo-LICENSE.txt', 'licenses/Yellowtail-LICENSE.txt')
+            'licenses/Archivo-LICENSE.txt', 'licenses/Yellowtail-LICENSE.txt', 'licenses/THIRD-PARTY.txt')
         if (Compare-Object $expected $other) { throw "Unexpected packaged files: $other" }
         $shaders = @($archive.Entries.FullName -like 'shader-replace/*')
         $expected = @('shader-replace/bbbbbbbbbbbbbbbb.compute.dxil', "shader-replace/$shadow.dxil", $odName)

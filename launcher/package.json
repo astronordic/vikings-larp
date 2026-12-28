@@ -1,11 +1,11 @@
 {
   "name": "vikings-larp-launcher",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
-    "test": "node --test src/i18n.test.mjs",
+    "test": "node --test src/i18n.test.mjs src/keys.test.mjs",
     "build": "tsc --noEmit && vite build",
     "tauri": "tauri"
   },

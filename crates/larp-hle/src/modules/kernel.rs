@@ -308,9 +308,11 @@ pub fn save_pipelines_on_console_close() {
     unsafe { SetConsoleCtrlHandler(Some(on_console_event), 1) };
 }
 
-/// The CRT's `abort` (also reached from `terminate`): logged like [`exit`].
+/// The CRT's `abort` (also reached from `terminate`): logged like [`exit`],
+/// and as there the saves under way go to disk first.
 pub extern "C" fn abort() -> ! {
     tracing::error!(from = %host::callers(), "title: aborts");
+    super::lifecycle::drain_saves();
     host::abort()
 }
 
@@ -318,12 +320,14 @@ pub extern "C" fn abort() -> ! {
 /// the host's `abort`.
 pub extern "C" fn terminate() -> ! {
     tracing::error!(from = %host::callers(), "title: calls terminate");
+    super::lifecycle::drain_saves();
     host::abort()
 }
 
 /// See [`terminate`].
 pub extern "C" fn _invalid_parameter_noinfo_noreturn() -> ! {
     tracing::error!(from = %host::callers(), "title: passed an invalid parameter");
+    super::lifecycle::drain_saves();
     host::abort()
 }
 

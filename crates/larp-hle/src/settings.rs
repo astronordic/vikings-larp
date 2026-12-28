@@ -1203,6 +1203,24 @@ fn title_mip_bias_left_out(key: &str, written: Option<f64>, title: Option<f64>, 
     key == "manual_mip_bias" && written.is_none() && title.is_some_and(|t| t < 0.0) && left_out()
 }
 
+/// Whether the title's block has the 0 of [`title_mip_bias_left_out`] in it.
+static MIP_BIAS_LEFT_OUT: AtomicBool = AtomicBool::new(false);
+
+/// The title's own value where `was` in its block is the 0 we left there for our
+/// upscaler (`left_out`): after a switch to the title's upscaler it is not the title's.
+fn title_mip_bias_behind(key: &str, was: f64, title: Option<f64>, left_out: bool) -> Option<f64> {
+    title.filter(|&t| key == "manual_mip_bias" && left_out && was == 0.0 && t < 0.0)
+}
+
+/// The upscaler changes at the title's next frame reset: its settings that go by the
+/// upscaler (the texture sharpness and `taa`) are given again, as they are for the new one.
+fn upscaler_changed(opts: &mut [Opt]) {
+    for o in opts.iter_mut().filter(|o| matches!(o.def.key, "manual_mip_bias" | "taa")) {
+        o.queued.get_or_insert(o.wanted);
+    }
+    QUEUED.store(true, Ordering::Release);
+}
+
 fn floor(key: &str, written: Option<f64>, title: Option<f64>) -> Option<f64> {
     if title_mip_bias_left_out(key, written, title, larp_gpu::dlss::leaves_out_mip_bias) {
         static SAID: std::sync::Once = std::sync::Once::new();
@@ -1456,6 +1474,14 @@ pub unsafe fn applying(block: *mut u8) {
         } else {
             was
         };
+        let was = match title_mip_bias_behind(o.def.key, was, o.title, MIP_BIAS_LEFT_OUT.load(Ordering::Relaxed)) {
+            Some(title) => {
+                // SAFETY: the caller's block, writable.
+                unsafe { put(block, o.def.target, title) };
+                title
+            }
+            None => was,
+        };
         let explicit = o.written();
         let update_title = first
             || o.title.is_none()
@@ -1465,7 +1491,11 @@ pub unsafe fn applying(block: *mut u8) {
         if update_title {
             o.title = Some(was);
         }
-        if let Some(v) = effective_block_value(o.def.key, explicit, o.title) {
+        let given = effective_block_value(o.def.key, explicit, o.title);
+        if o.def.key == "manual_mip_bias" {
+            MIP_BIAS_LEFT_OUT.store(explicit.is_none() && given.is_some(), Ordering::Relaxed);
+        }
+        if let Some(v) = given {
             // SAFETY: as above, and writable (the caller).
             unsafe { put(block, o.def.target, v) };
             if first {
@@ -1622,6 +1652,35 @@ fn any_size() -> bool {
     ANY_SIZE.get().is_some_and(|patched| patched())
 }
 
+type Dimensions = (u32, u32);
+static MAP_PLANE: std::sync::OnceLock<(Dimensions, Dimensions)> = std::sync::OnceLock::new();
+
+/// The plane used by the matching hosted map hooks. Keep the normal 4K
+/// layout if the patches do not settle or the requested output falls back.
+pub fn register_map_plane(output: Dimensions, plane: Dimensions) {
+    let _ = MAP_PLANE.set((output, plane));
+}
+
+fn overlay_size(run: Dimensions, request: Option<(Dimensions, Dimensions)>, patched: impl FnOnce() -> bool) -> Dimensions {
+    if let Some((output, plane)) = request
+        && output == run && patched()
+    {
+        return plane;
+    }
+    (3840, 2160)
+}
+
+#[test]
+fn wide_overlay_requires_matching_output_and_installed_hooks() {
+    let wide = (3440, 1440);
+    let plane = (5160, 2160);
+    let request = Some((wide, plane));
+    assert_eq!(overlay_size(wide, None, || panic!()), (3840, 2160));
+    assert_eq!(overlay_size((2560, 1440), request, || panic!()), (3840, 2160));
+    assert_eq!(overlay_size(wide, request, || false), (3840, 2160));
+    assert_eq!(overlay_size(wide, request, || true), plane);
+}
+
 /// The largest of the title's own sizes inside `w` x `h` (the smallest of
 /// them when none fits).
 fn listed_within(w: u32, h: u32) -> (u32, u32) {
@@ -1677,11 +1736,9 @@ pub fn ui_room_at_4k() {
 /// `uiResolution` +0x63C, +0x640). With it on, the title makes a second set
 /// of back buffers at that size, draws its interface into it and hands both
 /// planes over (`larp_gpu` planes stretches each over the window). With an
-/// output other than 4K it is on at 4K, as the back-buffer budget sized for
-/// that output expects (`apps/larp` hooks' `backbuffer_budget`), also for a
-/// size the title does not list (16:10): `larp-ultrawide` reads this layer's
-/// detour of the settings apply as a fork that forces 3840x2160 here, and
-/// maps its UI from that size; at 4K it is
+/// output other than 4K the plane defaults to 3840x2160. For a wide one
+/// `larp-ultrawide` supplies the scaled dimensions used by both
+/// its map hooks and the host's back-buffer budget. At 4K the plane is
 /// off, as the stock budget expects (a flag the title saved from a run at
 /// another size would otherwise stay on), unless [`ui_plane_at_4k`] has it
 /// on. The size is the run's, from its
@@ -1720,9 +1777,13 @@ unsafe fn ui_layout(block: *mut u8, first: bool) {
                 write(block, 0x638, Kind::Bool, 0.0);
             }
             _ => {
+                let (width, height) = overlay_size(*run, MAP_PLANE.get().copied(), any_size);
+                if first && MAP_PLANE.get().is_some() {
+                    tracing::info!("pause map overlay {width}x{height} for {}x{}", run.0, run.1);
+                }
                 write(block, 0x638, Kind::Bool, 1.0);
-                write(block, 0x63C, Kind::U32, 3840.0);
-                write(block, 0x640, Kind::U32, 2160.0);
+                write(block, 0x63C, Kind::U32, f64::from(width));
+                write(block, 0x640, Kind::U32, f64::from(height));
             }
         }
     }
@@ -2483,6 +2544,30 @@ mod tests {
         assert!(!left_out(Some(-1.0), Some(-1.5), true)); // given by the player
         assert!(!left_out(None, None, true));
         assert!(!title_mip_bias_left_out("lod_scale", None, Some(-1.5), || true));
+    }
+
+    #[test]
+    fn the_0_left_for_our_upscaler_is_not_taken_for_the_titles_own() {
+        let behind = |was, title, left_out| title_mip_bias_behind("manual_mip_bias", was, title, left_out);
+        assert_eq!(behind(0.0, Some(-1.5), true), Some(-1.5));
+        assert_eq!(behind(-1.5, Some(-1.5), true), None);
+        assert_eq!(behind(0.0, Some(-1.5), false), None);
+        assert_eq!(behind(0.0, Some(0.0), true), None); // Series X
+        assert_eq!(behind(0.0, None, true), None);
+        assert_eq!(title_mip_bias_behind("lod_scale", 0.0, Some(-1.5), true), None);
+    }
+
+    #[test]
+    fn another_upscaler_gives_the_settings_that_go_by_it_again() {
+        let mut opts = options(Path::new(""), &file::File::parse("[picture]\ntaa = 0\n"));
+        upscaler_changed(&mut opts);
+        for o in &opts {
+            let again = matches!(o.def.key, "manual_mip_bias" | "taa");
+            assert_eq!(o.queued, again.then_some(o.wanted), "{}", o.def.key);
+        }
+        assert!(opts.iter().any(|o| o.def.key == "taa" && o.queued == Some(Some(0))));
+        assert!(opts.iter().any(|o| o.def.key == "manual_mip_bias" && o.queued == Some(None)));
+        QUEUED.store(false, Ordering::Release);
     }
 
     #[test]

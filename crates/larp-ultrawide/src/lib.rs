@@ -33,6 +33,8 @@ fn set_env(k: &str, v: &str) {
 /// What [`start`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Started {
+    /// When set, the host must use this resolution for the overlay plane.
+    pub map_plane: Option<(u32, u32)>,
     /// The resolution the title is patched for, when one is set (res_x/res_y or auto_res).
     pub res: Option<(u32, u32)>,
     /// UI target including hud_scale and the pause map adjustment.
@@ -77,8 +79,9 @@ pub fn start_at(dir: PathBuf, game_dir: Option<PathBuf>, custom: Option<(u32, u3
         set_env("VICTORY_GAME_DIR", &game.to_string_lossy());
     }
     patches::restore_exe();
-    let o = resolve_options(custom, options::options);
+    let mut o = resolve_options(custom, options::options);
     let ui = patches::ui_size(&o);
+    o.map_plane = map_plane(custom, ui);
     if o.disable_upscaling != options::DisableUpscaling::Off {
         set_env("VICTORY_RENDER_SCALE", "1");
     }
@@ -90,7 +93,27 @@ pub fn start_at(dir: PathBuf, game_dir: Option<PathBuf>, custom: Option<(u32, u3
             .spawn(move || window::borderless_watcher(mode, res))
             .ok();
     }
-    Started { res: o.res, ui, hosted: o.hosted, patching, ini: dir.join("uw-options.ini") }
+    Started { res: o.res, ui, map_plane: o.map_plane, hosted: o.hosted, patching, ini: dir.join("uw-options.ini") }
+}
+
+// Only the host's explicit resolution path owns both the plane and the map
+// hooks. Keep independent ini configurations and standard outputs unchanged.
+fn map_plane(custom: Option<(u32, u32)>, ui: Option<(u32, u32)>) -> Option<(u32, u32)> {
+    let (w, h) = custom?;
+    let (sw, sh) = ui?;
+    (h != 0 && u64::from(w) * 9 > u64::from(h) * 16
+        && u64::from(sw) * u64::from(h) == u64::from(sh) * u64::from(w)
+        && sw >= w && sh >= h).then_some((sw, sh))
+}
+
+#[test]
+fn only_use_an_exact_wide_host_plane() {
+    let res = Some((3440, 1440));
+    let ui = Some((5160, 2160));
+    assert_eq!(map_plane(res, ui), ui);
+    assert_eq!(map_plane(None, ui), None);
+    assert_eq!(map_plane(res, Some((3840, 2160))), None);
+    assert_eq!(map_plane(Some((1920, 1080)), Some((3840, 2160))), None);
 }
 
 /// Call before [`start_at`] to queue the options without spawning a memory

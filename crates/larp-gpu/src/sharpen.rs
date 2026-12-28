@@ -23,6 +23,7 @@ use std::ffi::c_void;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -197,6 +198,20 @@ static HDR: AtomicBool = AtomicBool::new(false);
 /// Passes recorded since the last report; scratch textures made since start.
 static PASSES: AtomicU64 = AtomicU64::new(0);
 static MADE: AtomicU64 = AtomicU64::new(0);
+
+/// How long after a refused scratch target the next is tried: the card may
+/// have had no memory for it.
+const SCRATCH_RETRY: Duration = Duration::from_secs(5);
+/// When the last scratch target was refused.
+static SCRATCH_REFUSED: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn scratch_refused() -> std::sync::MutexGuard<'static, Option<Instant>> {
+    SCRATCH_REFUSED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn scratch_waits(refused: Option<Instant>, now: Instant) -> bool {
+    refused.is_some_and(|at| now.saturating_duration_since(at) < SCRATCH_RETRY)
+}
 
 fn give_up(mode: Mode, why: String) {
     if GIVEN_UP[mode as usize].set(why.clone()).is_ok() {
@@ -493,15 +508,12 @@ void main(uint3 tid : SV_DispatchThreadID) {
 
 #if SHARPEN_CAS
     // AMD FidelityFX CAS (Contrast Adaptive Sharpening) with 3x3 soft min/max.
-    float3 a_lin = sanitize(load_clamped(pos + int2(-1, -1)).rgb);
-    float3 c_lin = sanitize(load_clamped(pos + int2( 1, -1)).rgb);
-    float3 g_lin = sanitize(load_clamped(pos + int2(-1,  1)).rgb);
-    float3 i_lin = sanitize(load_clamped(pos + int2( 1,  1)).rgb);
-    float3 a = to_work(a_lin);
-    float3 c = to_work(c_lin);
-    float3 g = to_work(g_lin);
-    float3 i = to_work(i_lin);
-    max_lin = max(max_lin, max(max(max3(a_lin), max3(c_lin)), max(max3(g_lin), max3(i_lin))));
+    // The corners only weigh the contrast: a bright one adds nothing to the
+    // result and must not raise its ceiling (`max_lin`).
+    float3 a = to_work(load_clamped(pos + int2(-1, -1)).rgb);
+    float3 c = to_work(load_clamped(pos + int2( 1, -1)).rgb);
+    float3 g = to_work(load_clamped(pos + int2(-1,  1)).rgb);
+    float3 i = to_work(load_clamped(pos + int2( 1,  1)).rgb);
 
     float3 mnRGB = min(min(min(d, e), min(f, b)), h);
     float3 mnRGB2 = min(mnRGB, min(min(a, c), min(g, i)));
@@ -756,11 +768,16 @@ impl Pass {
                     return None;
                 }
                 c.checked = mode;
+                // A size refused in between is no longer asked for.
+                *scratch_refused() = None;
                 return Some(c.texture.clone());
             }
         }
         if !usable_for(device, desc.Format, mode) {
             give_up(mode, format!("unsupported output format {}", desc.Format.0));
+            return None;
+        }
+        if scratch_waits(*scratch_refused(), Instant::now()) {
             return None;
         }
         let made_desc = D3D12_RESOURCE_DESC {
@@ -787,10 +804,19 @@ impl Pass {
         let made = match (result, made) {
             (Ok(()), Some(t)) => t,
             (result, _) => {
-                give_up(mode, format!("a scratch target ({}x{}, format {}: {result:?})", desc.Width, desc.Height, desc.Format.0));
+                tracing::warn!(
+                    filter = mode.label(),
+                    "sharpening: no scratch target ({}x{}, format {}: {result:?}); tried again in {} s",
+                    desc.Width,
+                    desc.Height,
+                    desc.Format.0,
+                    SCRATCH_RETRY.as_secs()
+                );
+                *scratch_refused() = Some(Instant::now());
                 return None;
             }
         };
+        *scratch_refused() = None;
         crate::hostmem::committed(crate::hostmem::Pool::Sharpen, &heap, &made);
         MADE.fetch_add(1, Relaxed);
         tracing::info!(
@@ -1062,6 +1088,9 @@ pub fn status() -> String {
     if let Some(why) = GIVEN_UP[mode as usize].get() {
         return format!("{} failed: {why}.", mode.label());
     }
+    if scratch_refused().is_some() {
+        return format!("{} waits for card memory.", mode.label());
+    }
     if LAST_REQUEST.load(Relaxed) != 0 {
         let space = if HDR.load(Relaxed) { "linear HDR" } else { "SDR" };
         format!("{} on DLSS's picture ({space}).", mode.label())
@@ -1129,6 +1158,15 @@ mod tests {
         assert!(!idle_since(100, 100 + IDLE_FRAMES), "still within the idle frames");
         assert!(idle_since(100, 101 + IDLE_FRAMES));
         assert!(!idle_since(500, 100), "a request newer than the frame read keeps it");
+    }
+
+    #[test]
+    fn a_refused_scratch_target_is_tried_again_after_a_while() {
+        let at = Instant::now();
+        assert!(!scratch_waits(None, at));
+        assert!(scratch_waits(Some(at), at));
+        assert!(scratch_waits(Some(at), at + SCRATCH_RETRY - Duration::from_millis(1)));
+        assert!(!scratch_waits(Some(at), at + SCRATCH_RETRY));
     }
 
     #[test]

@@ -1891,7 +1891,8 @@ pub(crate) fn placement_room() -> u64 {
 /// each resource. `LARP_ALIAS_SHARE=1` (or `on`, `true`, `yes`) or `0` (or
 /// `off`, `false`, `no`) chooses it only on eligible cards. Where Beer RR
 /// is asked for the pool is not shared unless that asks for it: Beer RR
-/// cannot run beside it ([`alias_allowed`]). Restored
+/// cannot run beside it ([`alias_allowed`]). A card too small for Beer RR
+/// never gets it, and shares ([`beer_may_run`]). Restored
 /// from VODKA v0.7.7 (`cardmem.rs`, `share_pool`), GPL-3.0-or-later.
 ///
 /// Until the first figures there are this says no without settling; after
@@ -1904,7 +1905,7 @@ pub(crate) fn share_pool() -> bool {
         Some(&share) => share,
         None => pressure_figures(figures()).is_some_and(|f| {
             *SHARE_POOL.get_or_init(|| {
-                let beer = crate::rrraw::state::requested();
+                let beer = beer_may_run(crate::rrraw::state::requested(), crate::rr::card_too_small_for_beer());
                 let share = alias_allowed(f, dedicated_bytes(), *ASKED, beer);
                 if beer && !share && alias_allowed(f, dedicated_bytes(), *ASKED, false) {
                     tracing::info!("alias pool: not shared on this small card, Beer RR is asked for");
@@ -1926,6 +1927,12 @@ static SHARE_POOL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 /// reports a budget, early members may still be needed on a small card.
 pub(crate) fn alias_disabled() -> bool {
     SHARE_POOL.get() == Some(&false)
+}
+
+/// Whether Beer RR, `asked` for, can start on this card: `too_small` ones are
+/// refused it (`crate::rr::card_too_small_for_beer`), so the saving stays.
+fn beer_may_run(asked: bool, too_small: bool) -> bool {
+    asked && !too_small
 }
 
 // A launch cap or another process's allocations can put a large card
@@ -2571,6 +2578,10 @@ mod tests {
         // Beer RR does not start beside a shared pool: it goes first, unless the
         // pool was asked for by name.
         assert!(!alias_allowed(small, 8 * GIB, None, true) && alias_allowed(small, 8 * GIB, Some(true), true));
+        // Not on a card that is refused Beer RR for its size: it shares.
+        assert!(alias_allowed(small, 8 * GIB, None, beer_may_run(true, true)));
+        assert!(!alias_allowed(small, 8 * GIB, None, beer_may_run(true, false)));
+        assert!(!beer_may_run(false, false));
         for unset in [None, Some(""), Some("maybe")] {
             assert_eq!(share_asked(unset), None, "{unset:?}");
         }

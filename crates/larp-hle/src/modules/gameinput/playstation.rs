@@ -1248,6 +1248,12 @@ pub fn connected() -> bool {
     present()
 }
 
+/// Whether the HID reader has a PlayStation pad, as its scan and its readers
+/// note it ([`CONNECTED_NOW`]): for what is asked during play.
+pub(super) fn connected_now() -> bool {
+    CONNECTED_NOW.load(std::sync::atomic::Ordering::Acquire)
+}
+
 pub(super) fn present() -> bool {
     mode() != Mode::Off && hid_paths().iter().any(|path| in_path(&String::from_utf16_lossy(path)).is_some())
 }
@@ -1838,6 +1844,70 @@ mod host {
         false
     }
 
+    /// When to send the pad's state again after a report that did not go
+    /// out: later each time, so a pad that refuses every report does not
+    /// hold its reader up.
+    #[derive(Default)]
+    struct Resend {
+        at: Option<Instant>,
+        delay: Duration,
+        on_its_way: bool,
+    }
+
+    impl Resend {
+        const FIRST: Duration = Duration::from_millis(500);
+        const MOST: Duration = Duration::from_secs(30);
+
+        fn failed(&mut self, now: Instant) {
+            self.on_its_way = false;
+            self.delay = (self.delay * 2).clamp(Self::FIRST, Self::MOST);
+            self.at = Some(now + self.delay);
+        }
+
+        fn sent(&mut self) {
+            self.on_its_way = true;
+        }
+
+        /// No report is on its way: the last one arrived, if there was one.
+        fn arrived(&mut self) {
+            if std::mem::take(&mut self.on_its_way) {
+                self.delay = Duration::ZERO;
+            }
+        }
+
+        fn due(&mut self, now: Instant) -> bool {
+            self.at.take_if(|at| now >= *at).is_some()
+        }
+    }
+
+    #[test]
+    fn a_lost_report_is_sent_again_later_each_time_until_one_arrives() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut resend = Resend::default();
+        resend.sent();
+        resend.arrived();
+        assert!(!resend.due(at(0)));
+        resend.sent();
+        resend.failed(at(0));
+        resend.arrived();
+        assert!(!resend.due(at(499)));
+        assert!(resend.due(at(500)));
+        assert!(!resend.due(at(501)));
+        resend.sent();
+        resend.failed(at(500));
+        assert!(!resend.due(at(1499)));
+        assert!(resend.due(at(1500)));
+        for _ in 0..20 {
+            resend.failed(at(1500));
+        }
+        assert!(resend.due(at(1500) + Resend::MOST));
+        resend.sent();
+        resend.arrived();
+        resend.failed(at(60_000));
+        assert!(resend.due(at(60_500)));
+    }
+
     /// What became of the last output report.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Sending {
@@ -2216,6 +2286,8 @@ mod host {
         let mut headphones = false;
         let is_dualsense = kind == Sony::DualSense;
         let mut write_failed = false;
+        let mut resend = Resend::default();
+        let mut light_carried = false;
         let mut output = Output::new(handle, wrote);
         // Clear any leftover adaptive-trigger resistance from a previous
         // session before the title sets new effects (#1285).
@@ -2230,6 +2302,20 @@ mod host {
             let wanted = request.speeds();
             let wanted_triggers = triggers();
             let lightbar = lightbar();
+            if resend.due(Instant::now()) {
+                // What the pad has is unknown, as at the start. The light
+                // only if the lost report had it: else it is not ours.
+                sent_triggers = Triggers {
+                    left: [0xFF; 11],
+                    right: [0xFF; 11],
+                };
+                if light_carried {
+                    light_again = true;
+                    sent_lightbar = sent_lightbar.or(Some(super::LIGHTBAR_DEFAULT));
+                }
+                sent_path = None;
+                sent_haptics_mode = None;
+            }
             let clearing_title = lightbar.is_none() && sent_lightbar.is_some();
             let outgoing_lightbar = if clearing_title {
                 Some(super::LIGHTBAR_DEFAULT)
@@ -2264,6 +2350,9 @@ mod host {
             let need_mode = sent_haptics_mode != Some(haptics_mode);
             let sending = output.check();
             let mut failed = sending == Sending::Failed;
+            if sending == Sending::Free {
+                resend.arrived();
+            }
             // While one is on its way the newest is kept for the report after
             // it: this runs again at the pad's next input report.
             if (wanted != sent
@@ -2302,7 +2391,12 @@ mod host {
                         }
                     );
                 }
+                light_carried = outgoing_lightbar.is_some();
+                resend.sent();
                 failed |= !output.start(report);
+            }
+            if failed {
+                resend.failed(Instant::now());
             }
             if failed && !write_failed && !RELEASING.load(Ordering::Acquire) {
                 write_failed = true;
@@ -3240,6 +3334,18 @@ mod tests {
         assert_eq!(lightbar(), None);
         xbox_led::title(Some(title_presets::LIGHTBAR_RED));
         assert_eq!(lightbar(), Some(title_presets::LIGHTBAR_RED));
+    }
+
+    #[test]
+    fn an_open_pad_is_known_without_listing_the_devices() {
+        let _guard = STATE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        host::insert_transport_test_pad(9100, true, false);
+        let open = xbox_led::playstation_open();
+        host::clear_pads_for_test();
+        assert!(open);
+        assert!(!xbox_led::playstation_open());
     }
 
     #[test]

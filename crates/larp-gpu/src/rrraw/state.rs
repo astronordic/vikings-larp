@@ -2026,6 +2026,9 @@ pub fn status() -> String {
     if !ARM_DECIDED.load(Relaxed) {
         return "Waiting for the game to start.".to_owned();
     }
+    if !armed() && crate::rr::card_too_small_for_beer() {
+        return "Not active: this card has too little memory (more than 10 GB is needed).".to_owned();
+    }
     if !armed() {
         return "Not active: turn on DLSS and Ray Reconstruction, then restart the game.".to_owned();
     }

@@ -36,10 +36,10 @@
 //!   `NvAPI_DRS_SetSetting` to a user without them with
 //!   `NVAPI_INVALID_USER_PRIVILEGE` (-137, `nvapi_lite_common.h`), and the
 //!   game is not started as administrator. So the steps are also the
-//!   command `larp nvprofile` ([`command`]), whose exit code says whether
-//!   it needs those rights; the Windows package's `configure.cmd` runs it
-//!   as the user and, where it says so, again as administrator (one prompt
-//!   of Windows'), before the game is ever started. At each start the game
+//!   command `vikings-larp nvprofile` ([`command`]), whose exit code says
+//!   whether it needs those rights; the launcher runs it as the user at Play
+//!   and in PC Setup and, where it says so, again as administrator (one
+//!   prompt of Windows'), before the game is started. At each start the game
 //!   takes the same steps ([`apply`]): with the settings there they read and
 //!   write nothing.
 //!
@@ -331,9 +331,15 @@ fn next_dxcache_max(before: Option<u32>) -> Option<u32> {
 }
 
 /// Isolated per-app DXCache directory under `%LOCALAPPDATA%\vikings-larp\dxcache`.
+/// `asked` comes first: a program an administrator's password started runs as
+/// that account, whose folder is not the player's, and the player's next start
+/// would find the wrong one and ask again.
 /// Returns `None` when `LARP_CACHE_DIR` is set (so preset/benchmark runs leave
 /// the driver's disk cache alone) or when `LOCALAPPDATA` is unset/empty.
-fn dxcache_dir(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+fn dxcache_dir(asked: Option<&Path>, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    if let Some(asked) = asked {
+        return Some(asked.to_owned());
+    }
     if var("LARP_CACHE_DIR").is_some() {
         return None;
     }
@@ -343,7 +349,7 @@ fn dxcache_dir(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
 
 /// The folder of the driver's disk cache this program's profile named when this process read it
 /// ([`write`]): where the driver keeps it, for `crate::drivercache`. Read whether or not
-/// `LARP_CACHE_DIR` is set: the launcher sets it for the game alone, after `larp nvprofile` wrote
+/// `LARP_CACHE_DIR` is set: the launcher sets it for the game alone, after `vikings-larp nvprofile` wrote
 /// the folder. `None`: the driver's own folder.
 static PROFILE_DXCACHE: OnceLock<Option<PathBuf>> = OnceLock::new();
 
@@ -529,7 +535,7 @@ fn set_wstring(api: &Api, session: Handle, profile: Handle, id: u32, value: &str
 
 /// Ensures the shader heap (2048 MiB) and isolated 16 GiB DXCache settings are
 /// in this program's profile (the module's comment), through `api`.
-fn write(api: &Api) -> Result<Done, Refused> {
+fn write(api: &Api, asked: Option<&Path>, heap_set: &mut bool) -> Result<Done, Refused> {
     let path = std::env::current_exe().map_err(|e| format!("the program's path: {e}"))?;
     let file = path.file_name().and_then(|n| n.to_str()).ok_or("the program's file name is not text")?;
     let mut full = path.to_str().and_then(text).ok_or("the program's path does not fit an NVAPI string")?;
@@ -584,12 +590,13 @@ fn write(api: &Api) -> Result<Done, Refused> {
     let mut changed = added;
     let before = get_dword(api, session.handle, profile, SHADER_HEAP_SETTING)?.unwrap_or(0);
     let now = next_shader_heap(before).unwrap_or(before);
+    *heap_set = now == before;
     if now != before {
         set_dword(api, session.handle, profile, SHADER_HEAP_SETTING, now)?;
         changed = true;
     }
 
-    let dxcache = match dxcache_dir(|name| std::env::var_os(name)) {
+    let dxcache = match dxcache_dir(asked, |name| std::env::var_os(name)) {
         Some(dir) => match prepare_dxcache_dir(&dir) {
             Ok(normalized) => Some(normalized),
             Err(why) => {
@@ -638,13 +645,15 @@ pub enum Outcome {
     /// The bit was written.
     Written(Done),
     /// A step failed: why, and whether it was refused for want of
-    /// administrator rights.
-    Refused { why: String, needs_administrator: bool },
+    /// administrator rights; and whether the shader heap was in the profile
+    /// already, so that only the DXCache settings are missing.
+    Refused { why: String, needs_administrator: bool, heap_set: bool },
 }
 
 /// Has the bit in this program's profile (the module's comment), saying
-/// what was found or done.
-pub fn ensure() -> Outcome {
+/// what was found or done. `dxcache`: the folder for the driver's disk cache,
+/// where it is not this account's own ([`dxcache_dir`]).
+pub fn ensure(dxcache: Option<&Path>) -> Outcome {
     // GPU unit tests can create a real host. Keep the test executable out
     // of the driver's settings database (hodenbaer #1496, 15fe5a33).
     if cfg!(test) {
@@ -654,12 +663,17 @@ pub fn ensure() -> Outcome {
         Ok(api) => api,
         Err(why) => return Outcome::NotHere(why),
     };
-    match write(&api) {
+    let mut heap_set = false;
+    match write(&api, dxcache, &mut heap_set) {
         Ok(done) if !done.changed => Outcome::Set(done.now),
         Ok(done) => Outcome::Written(done),
-        Err(Refused { why, status }) => Outcome::Refused { why, needs_administrator: status == INVALID_USER_PRIVILEGE },
+        Err(Refused { why, status }) => Outcome::Refused { why, needs_administrator: status == INVALID_USER_PRIVILEGE, heap_set },
     }
 }
+
+const NEEDS_ADMINISTRATOR: &str = "NVIDIA driver profile: the shader heap / DXCache settings are not set, and writing them \
+     needs administrator rights: press \"Apply NVIDIA profile\" in the launcher's PC Setup (one prompt), or set them by \
+     hand in this program's profile (NVIDIA Profile Inspector)";
 
 /// Before the host device is made: the shader heap and isolated DXCache
 /// settings are in this program's driver profile from here on (the module's
@@ -667,7 +681,7 @@ pub fn ensure() -> Outcome {
 /// steps to the user.
 pub(crate) fn apply() {
     let setting = format_args!("{SHADER_HEAP_SETTING:#010x}");
-    match ensure() {
+    match ensure(None) {
         Outcome::NotHere(why) => tracing::debug!(why, "NVIDIA driver profile: nothing set, no NVAPI driver settings here"),
         Outcome::Set(now) => {
             tracing::info!(%setting, value = format_args!("{now:#010x}"), "NVIDIA driver profile: the shader heap and DXCache settings are set");
@@ -693,16 +707,14 @@ pub(crate) fn apply() {
             "NVIDIA driver profile: settings were written for this program; the driver may have read \
              the profile before this, the next start has them for certain"
         ),
-        Outcome::Refused { why, needs_administrator: true } => tracing::warn!(
+        Outcome::Refused { why, needs_administrator: true, .. } => tracing::warn!(
             %setting,
             value = format_args!("{REQUIRED_HEAP_BYTES:#010x}"),
             dxcache_max_mb = DEFAULT_DXCACHE_MB,
             why,
-            "NVIDIA driver profile: the shader heap / DXCache settings are not set, and writing them needs \
-             administrator rights: run `larp nvprofile` as administrator once (the package's configure.cmd does, \
-             with one prompt), or set them by hand in this program's profile (NVIDIA Profile Inspector)"
+            "{NEEDS_ADMINISTRATOR}"
         ),
-        Outcome::Refused { why, needs_administrator: false } => tracing::warn!(
+        Outcome::Refused { why, needs_administrator: false, .. } => tracing::warn!(
             %setting,
             value = format_args!("{REQUIRED_HEAP_BYTES:#010x}"),
             dxcache_max_mb = DEFAULT_DXCACHE_MB,
@@ -713,13 +725,14 @@ pub(crate) fn apply() {
     }
 }
 
-/// `larp nvprofile`: [`ensure`], said in one line on standard output. The
+/// `vikings-larp nvprofile`: [`ensure`], said in one line on standard output. The
 /// exit code: 0 the settings are set (now or before), 1 a step failed, 2 the
 /// write needs administrator rights, 3 nothing to do here (no NVIDIA
-/// driver settings).
-pub fn command() -> i32 {
+/// driver settings), 4 as 2 with the shader heap raised already: only the
+/// DXCache settings are missing.
+pub fn command(dxcache: Option<&Path>) -> i32 {
     let path = std::env::current_exe().map_or_else(|_| "this program".to_owned(), |p| p.display().to_string());
-    match ensure() {
+    match ensure(dxcache) {
         Outcome::NotHere(why) => {
             println!("NVIDIA driver profile: nothing to set here ({why})");
             3
@@ -761,18 +774,23 @@ pub fn command() -> i32 {
             );
             0
         }
-        Outcome::Refused { why, needs_administrator } => {
+        Outcome::Refused { why, needs_administrator, heap_set } => {
             if needs_administrator {
                 println!(
                     "NVIDIA driver profile: writing the shader heap / DXCache settings needs administrator rights ({why})"
                 );
-                2
+                administrator_code(heap_set)
             } else {
                 println!("NVIDIA driver profile: the shader heap / DXCache settings could not be written ({why})");
                 1
             }
         }
     }
+}
+
+/// [`command`]'s exit code for a write that needs administrator rights.
+fn administrator_code(heap_set: bool) -> i32 {
+    if heap_set { 4 } else { 2 }
 }
 
 #[cfg(test)]
@@ -784,8 +802,18 @@ mod tests {
     }
 
     #[test]
+    fn the_player_is_sent_to_what_the_package_has() {
+        assert!(NEEDS_ADMINISTRATOR.contains("\"Apply NVIDIA profile\" in the launcher's PC Setup"), "{NEEDS_ADMINISTRATOR}");
+        for gone in ["larp nvprofile", "configure.cmd"] {
+            assert!(!NEEDS_ADMINISTRATOR.contains(gone), "{gone}");
+        }
+        // The button's name, as the launcher has it.
+        assert!(include_str!("../../../launcher/src-tauri/src/pcsetup.rs").contains(".fix(\"Apply NVIDIA profile\""));
+    }
+
+    #[test]
     fn gpu_tests_leave_the_driver_profile_alone() {
-        assert!(matches!(ensure(), Outcome::NotHere(why) if why == "driver profile changes disabled in GPU tests"));
+        assert!(matches!(ensure(None), Outcome::NotHere(why) if why == "driver profile changes disabled in GPU tests"));
     }
 
     #[test]
@@ -807,14 +835,29 @@ mod tests {
     fn dxcache_dir_uses_isolated_localappdata_and_respects_larp_cache_dir() {
         let local = [("LOCALAPPDATA", r"C:\fixture\AppData\Local")];
         assert_eq!(
-            dxcache_dir(env(&local)),
+            dxcache_dir(None, env(&local)),
             Some(PathBuf::from(r"C:\fixture\AppData\Local").join("vikings-larp").join("dxcache"))
         );
         let preset = [("LOCALAPPDATA", r"C:\fixture\AppData\Local"), ("LARP_CACHE_DIR", r"D:\bench\cache")];
-        assert_eq!(dxcache_dir(env(&preset)), None);
-        assert_eq!(dxcache_dir(env(&[("LARP_CACHE_DIR", "")])), None);
-        assert_eq!(dxcache_dir(env(&[])), None);
-        assert_eq!(dxcache_dir(env(&[("LOCALAPPDATA", "")])), None);
+        assert_eq!(dxcache_dir(None, env(&preset)), None);
+        assert_eq!(dxcache_dir(None, env(&[("LARP_CACHE_DIR", "")])), None);
+        assert_eq!(dxcache_dir(None, env(&[])), None);
+        assert_eq!(dxcache_dir(None, env(&[("LOCALAPPDATA", "")])), None);
+    }
+
+    /// The password of the administrator prompt can be another account's: the
+    /// program then runs as that account, with that account's folders.
+    #[test]
+    fn a_program_run_as_another_account_writes_the_player_s_folder() {
+        let administrator = [("LOCALAPPDATA", r"C:\Users\admin\AppData\Local")];
+        let player = dxcache_dir(None, env(&[("LOCALAPPDATA", r"C:\Users\player\AppData\Local")])).unwrap();
+        assert_eq!(dxcache_dir(Some(&player), env(&administrator)), Some(player));
+    }
+
+    #[test]
+    fn a_heap_already_raised_is_told_apart_from_one_that_is_not() {
+        assert_eq!(administrator_code(false), 2);
+        assert_eq!(administrator_code(true), 4);
     }
 
     #[test]

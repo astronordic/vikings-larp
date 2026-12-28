@@ -165,7 +165,7 @@ const PACKAGES: &[Package] = &[
     Package {
         id: "dlss-latewarp",
         title: "NVIDIA Reflex 2 Frame Warp 310.7",
-        detail: "Reduces camera input latency on RTX cards (optional).",
+        detail: "Optional. Frame Warp works without it and uses it only with LARP_FRAME_WARP_BACKEND=ngx.",
         folder: "dlss",
         source: Source::Files {
             base: "https://github.com/skuza-oss/vodka-runtimes/releases/download/latewarp-310.7",
@@ -433,6 +433,13 @@ pub fn list(root: Option<&Path>) -> Vec<Status> {
             }
         })
         .collect()
+}
+
+/// The folder of the files of package `id`, or `root` while it has none.
+pub fn folder(root: &Path, id: &str) -> Result<PathBuf> {
+    let folder = if id.is_empty() { "" } else { lookup(id)?.folder };
+    let dir = root.join(folder);
+    Ok(if !folder.is_empty() && dir.is_dir() { dir } else { root.to_owned() })
 }
 
 /// Refuses a start without a DLL the game cannot run without.
@@ -713,6 +720,17 @@ pub fn import(app: &AppHandle, root: &Path, id: &str, files: &[PathBuf]) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_folder_to_open_is_the_package_s_once_it_exists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        assert_eq!(folder(root, "dlss").unwrap(), root);
+        fs::create_dir(root.join("dlss")).unwrap();
+        assert_eq!(folder(root, "dlss").unwrap(), root.join("dlss"));
+        assert_eq!(folder(root, "").unwrap(), root);
+        assert!(folder(root, r"..\other").is_err());
+    }
 
     #[test]
     fn a_start_without_the_agility_sdk_is_refused() {

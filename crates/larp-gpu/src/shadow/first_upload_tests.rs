@@ -9,6 +9,13 @@ use crate::{descriptor::stage, regions};
 thread_local! {
     static REFUSE: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
     static REFUSE_CLOSE_ARENA: Cell<bool> = const { Cell::new(false) };
+    static REFUSE_CLOSES: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+/// Whether a close's upload finds no memory at all now (counted).
+pub(super) fn refuse_close() -> bool {
+    REFUSE_CLOSES.set(REFUSE_CLOSES.get().map(|n| n + 1));
+    REFUSE_CLOSES.get().is_some()
 }
 
 pub(crate) fn refuse_close_arena() -> bool {
@@ -82,6 +89,7 @@ impl Drop for Registration {
     fn drop(&mut self) {
         REFUSE.set(None);
         REFUSE_CLOSE_ARENA.set(false);
+        REFUSE_CLOSES.set(None);
         // Nothing was submitted. Release the test's sends and copy even on panic.
         drop(owned_sends(0));
         unregister_from(buffers_mut, self.0, self.0 as u64, stage::changed, drop);
@@ -149,6 +157,64 @@ fn refused_close_arena_queues_exact_dedicated_snapshots_in_order() {
             assert!(Arc::ptr_eq(&copy, &send.copy));
             check_bytes(send, expected);
         }
+    }
+    assert_idle();
+}
+
+#[test]
+#[ignore = "requires an isolated process and a D3D12 device with enhanced barriers"]
+fn a_close_with_no_upload_memory_goes_up_at_a_later_frame() {
+    crate::host::host().expect("a D3D12 device with enhanced barriers");
+    assert_idle();
+    {
+        let mut bytes = vec![0x11u8; 5 << 20];
+        let start = bytes.as_ptr() as usize;
+        let (a, n) = (start as u64, bytes.len() as u64);
+        assert!(regions::take(start, bytes.len()));
+        let registration = Registration(start);
+        insert(start, a, n, Registered::Taken(false));
+        let copy = find(a, n).expect("published taken buffer");
+        send_owed(100);
+        assert!(!owned_sends_waiting(), "nothing is owed");
+
+        REFUSE_CLOSES.set(Some(0));
+        assert_eq!(taken_written(a), Some(true));
+        assert_eq!(taken_written(a), Some(true));
+        assert_eq!(REFUSE_CLOSES.get(), Some(2));
+        assert!(!owned_sends_waiting());
+        // Still none: owed on, and not asked for at every frame.
+        send_owed(101);
+        send_owed(102);
+        assert_eq!(REFUSE_CLOSES.take(), Some(3), "one try for the copy");
+        assert!(!owned_sends_waiting());
+
+        // The bytes as they are when they go up.
+        bytes.fill(0x77);
+        send_owed(101 + OWED_PAUSE);
+        let sends = owned_sends(0);
+        assert_eq!(sends.len(), 1);
+        assert!(Arc::ptr_eq(&sends[0].copy, &copy));
+        check_bytes(&sends[0], &bytes);
+        drop(sends);
+        send_owed(101 + 2 * OWED_PAUSE);
+        assert!(!owned_sends_waiting(), "sent once");
+
+        // One that shaders write before it could go up keeps what they wrote.
+        REFUSE_CLOSES.set(Some(0));
+        assert_eq!(taken_written(a), Some(true));
+        REFUSE_CLOSES.set(None);
+        disown(&copy);
+        send_owed(101 + 3 * OWED_PAUSE);
+        assert!(!owned_sends_waiting());
+
+        // One whose copy left the table is given up, though a list holds it.
+        REFUSE_CLOSES.set(Some(0));
+        assert_eq!(taken_written(a), Some(true));
+        REFUSE_CLOSES.set(None);
+        drop(registration);
+        send_owed(101 + 4 * OWED_PAUSE);
+        assert!(!owned_sends_waiting());
+        drop(copy);
     }
     assert_idle();
 }

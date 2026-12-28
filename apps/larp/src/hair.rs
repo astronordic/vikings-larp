@@ -51,12 +51,18 @@ pub fn install(base: usize, size: usize) {
         "off" | "0" => tracing::info!(
             "title patch: hair tile shadows left as the title has them (LARP_HAIR_TILE_SHADOWS=off)"
         ),
-        "" | "on" | "1" => tracing::info!("title patch: {}", hair_tile_shadows(base, size)),
+        // Patched outside the log line: with its level off a macro does not
+        // evaluate its arguments.
+        "" | "on" | "1" => {
+            let done = hair_tile_shadows(base, size);
+            tracing::info!("title patch: {done}");
+        }
         other => {
             tracing::warn!(
                 "title patch: LARP_HAIR_TILE_SHADOWS={other} is not known (on, off); on"
             );
-            tracing::info!("title patch: {}", hair_tile_shadows(base, size));
+            let done = hair_tile_shadows(base, size);
+            tracing::info!("title patch: {done}");
         }
     }
 }

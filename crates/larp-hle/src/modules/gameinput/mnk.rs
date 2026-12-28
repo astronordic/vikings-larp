@@ -301,6 +301,22 @@ pub(crate) fn wheel_scroll(hwnd: HWND, delta: i32) {
     }
 }
 
+/// Whether mouse button `vk` is down now, named as the window messages name it.
+/// `GetAsyncKeyState` names the physical one: with the buttons switched in Windows
+/// the two differ, and Windows can switch them during play.
+pub(crate) fn mouse_down(vk: u8) -> bool {
+    // SAFETY: plain Win32 queries; the held bit only, never the press latch.
+    unsafe { GetAsyncKeyState(i32::from(physical_button(vk, wm::GetSystemMetrics(wm::SM_SWAPBUTTON) != 0))) < 0 }
+}
+
+/// The physical button behind the logical one `vk`.
+fn physical_button(vk: u8, swapped: bool) -> u8 {
+    match vk {
+        1 | 2 if swapped => 3 - vk,
+        _ => vk,
+    }
+}
+
 /// True while mouse button `vk` (`1..=6`) is held in-world (combining `WM_*BUTTONDOWN`
 /// latching with live `GetAsyncKeyState` while respecting `SWALLOWED`, a click
 /// that brought the window to the front (`FOCUS_CLICK`) and UI focus).
@@ -311,8 +327,7 @@ pub(crate) fn mouse_button_held(vk: u8, presses: u32) -> bool {
     if larp_gpu::pipeline::holding_input() || ignored_buttons() & (1 << vk) != 0 {
         return false;
     }
-    // SAFETY: plain Win32 query.
-    (presses | LATCHED.bits.load(Relaxed)) & (1 << vk) != 0 || unsafe { GetAsyncKeyState(i32::from(vk)) } < 0
+    (presses | LATCHED.bits.load(Relaxed)) & (1 << vk) != 0 || mouse_down(vk)
 }
 
 pub(crate) fn force_on_foot_mode() -> bool {
@@ -2555,10 +2570,9 @@ pub(super) fn sample(keys: &[KeyState], taps: &mut Taps, right_stick_active: boo
     }
     m.sync_window(hwnd as usize, &LATCHED, taps);
     // The mouse buttons held now, a bit per virtual key.
-    // SAFETY: plain Win32 queries.
     let physical = [1u8, 2, 4, 5, 6]
         .into_iter()
-        .filter(|vk| unsafe { GetAsyncKeyState((*vk).into()) } < 0)
+        .filter(|&vk| mouse_down(vk))
         .fold(0u32, |v, vk| v | 1 << vk);
     // On the title's menus and map the mouse is theirs (`menumouse`): its
     // buttons and wheel are not the bindings'. Back in the world, a button
@@ -4057,6 +4071,12 @@ mod tests {
                 assert_eq!(poll(3024, 1 << 1, false), (0.25, 1.0));
             }
         }
+    }
+
+    #[test]
+    fn switched_buttons_are_sampled_by_their_logical_name() {
+        assert_eq!([1, 2, 4, 5, 6].map(|vk| physical_button(vk, false)), [1, 2, 4, 5, 6]);
+        assert_eq!([1, 2, 4, 5, 6].map(|vk| physical_button(vk, true)), [2, 1, 4, 5, 6]);
     }
 
     #[test]

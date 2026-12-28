@@ -169,14 +169,14 @@ fn pipeline_keys() {
             section(HOST, "fn build(", "let make = |desc:"),
             section(HOST, "fn code_bytes", "\n#[cfg(test)]"),
         ],
-        "c2759f3303c932b4bf77ed6ee478d2daf035702fcf57fa84e29c44db18145dc6",
+        "17dcd6c6a1e789a4d41a93ac9c4fe6e6ee34732ad547049af1567dcd2c081053",
     );
     // Include the conversion both to and from sampler words, as well as
     // the ordered table and the places appended to the serialized root.
     pin(
         "static sampler encoding",
         [section(SAMPLERS, "type Words =", "\n#[cfg(test)]")],
-        "69a228f7198063a65c2a176b3d68ba37c4231910994b73e6aba6f7d73116fca3",
+        "987a4686cb3eaa9131feb3d34f02657cf4c4530ad035a62ded0ca02f1a7c0aa2",
     );
     // Identical keys still miss if the host bucket or payload format moves.
     pin(
@@ -218,6 +218,6 @@ fn replacement_inputs() {
             section(build, "fn compile(", "fn stage_replacements(").to_owned(),
             section(build, "fn replacements()", "compile_pending(jobs,").to_owned(),
         ]),
-        "0d02585b719191828977fa508e80d40389c247c50aceabb79df2975d216f7ef0",
+        "dfccee88c39a8c20c6fd585003f0bce183be9801eb9f57dc0dc0835ead88f1b9",
     );
 }

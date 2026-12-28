@@ -8,7 +8,8 @@ use xasync::{
     XTaskQueueDispatch,
 };
 
-const TIMEOUT: Duration = Duration::from_secs(10);
+// Long: every save test shares one queue, and each save waits for the disk.
+const TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(super) fn block() -> AsyncBlock {
     AsyncBlock {

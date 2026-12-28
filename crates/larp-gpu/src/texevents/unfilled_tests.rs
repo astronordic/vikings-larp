@@ -19,10 +19,10 @@ pub(crate) const BYTES: usize = 256 * ROW;
 static REFUSALS: Mutex<Option<u32>> = Mutex::new(None);
 
 /// Whether the host refuses the upload memory it is asked for now.
-pub(super) fn refused() -> bool {
+pub(super) fn refused(arena: bool) -> bool {
     let mut refusals = lock(&REFUSALS);
     if let Some(n) = refusals.as_mut() {
-        *n += 1;
+        *n += u32::from(arena);
     }
     refusals.is_some()
 }
@@ -31,6 +31,7 @@ pub(super) fn refused() -> bool {
 /// for it at once. How often it was asked meanwhile.
 pub(crate) fn refuse_uploads(refuse: bool) -> u32 {
     SHORT_UNTIL.store(0, Relaxed);
+    with_queue(|q| q.arena_refused = None);
     std::mem::replace(&mut *lock(&REFUSALS), refuse.then_some(0)).unwrap_or(0)
 }
 

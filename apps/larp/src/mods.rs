@@ -49,16 +49,28 @@ fn load_library(path: &Path) -> Result<(), u32> {
     unsafe extern "system" {
         fn LoadLibraryW(name: *const u16) -> *mut std::ffi::c_void;
         fn GetLastError() -> u32;
+        fn GetThreadErrorMode() -> u32;
+        fn SetThreadErrorMode(mode: u32, old: *mut u32) -> i32;
     }
+    const SEM_FAILCRITICALERRORS: u32 = 0x0001;
+    const SEM_NOOPENFILEERRORBOX: u32 = 0x8000;
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let mut before = 0;
+    // A damaged file is an error to report, not a Windows box that holds the
+    // start until it is closed.
+    // SAFETY: this thread's error mode; room for the old one.
+    let quiet = unsafe {
+        SetThreadErrorMode(GetThreadErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, &mut before)
+    };
     // SAFETY: a NUL-terminated UTF-16 path; the module stays loaded for the process.
     let handle = unsafe { LoadLibraryW(wide.as_ptr()) };
-    if handle.is_null() {
-        // SAFETY: plain query of this thread's last error.
-        Err(unsafe { GetLastError() })
-    } else {
-        Ok(())
+    // SAFETY: plain query of this thread's last error, before the next call sets it.
+    let result = if handle.is_null() { Err(unsafe { GetLastError() }) } else { Ok(()) };
+    if quiet != 0 {
+        // SAFETY: the mode this thread had.
+        unsafe { SetThreadErrorMode(before, std::ptr::null_mut()) };
     }
+    result
 }
 
 fn has_ext(path: &Path, ext: &str) -> bool {
@@ -222,6 +234,9 @@ pub fn start_ultrawide(game_dir: Option<&Path>) {
             hosted: started.hosted,
         });
         larp_hle::settings::any_size_patches(larp_ultrawide::settle);
+        if let Some(plane) = started.map_plane {
+            larp_hle::settings::register_map_plane(output, plane);
+        }
     }
     let res = started.res.map_or("the title's own".to_string(), |(w, h)| format!("{w}x{h}"));
     tracing::info!(res = %res, patching = started.patching, toggled, hosted = started.hosted, "ultrawide on");
@@ -431,6 +446,23 @@ mod tests {
     /// The switches `set` gives, read as `load_mods` reads them.
     fn env<'a>(set: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |key| set.iter().find(|(k, _)| *k == key).map(|(_, v)| (*v).to_owned())
+    }
+
+    #[test]
+    fn a_damaged_mod_fails_without_a_box_and_leaves_the_error_mode() {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetThreadErrorMode() -> u32;
+        }
+        let path = std::env::temp_dir().join(format!("larp-damaged-mod-{}.dll", std::process::id()));
+        std::fs::write(&path, b"not a library").unwrap();
+        // SAFETY: plain query.
+        let before = unsafe { GetThreadErrorMode() };
+        // ERROR_BAD_EXE_FORMAT
+        assert_eq!(super::load_library(&path), Err(193));
+        // SAFETY: plain query.
+        assert_eq!(unsafe { GetThreadErrorMode() }, before);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

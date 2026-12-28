@@ -226,11 +226,12 @@ fn save_bindings(
     state: State<'_, Launcher>,
     bindings_path: PathBuf,
     data_dir: PathBuf,
+    base: bindings::Bindings,
     bindings: bindings::Bindings,
 ) -> Reply<bindings::BindingsPayload> {
     let _lock = state.settings_io.lock().unwrap();
     let target = bindings::resolve_path(&bindings_path, &data_dir);
-    reply(bindings::save(&target, bindings))
+    reply(bindings::save_changes(&target, &base, bindings))
 }
 
 #[tauri::command(async)]
@@ -326,6 +327,22 @@ async fn import_runtime(
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+fn open_runtime_folder(larp_exe: PathBuf, id: String) -> Reply<()> {
+    reply((|| {
+        let dir = runtimes::folder(&process::runtime_dir(&larp_exe)?, &id)?;
+        let explorer = std::env::var_os("WINDIR")
+            .map(PathBuf::from)
+            .context("The Windows folder could not be located")?
+            .join("explorer.exe");
+        process::command(explorer)
+            .arg(dir)
+            .spawn()
+            .context("Opening the runtimes folder")?;
+        Ok(())
+    })())
 }
 
 #[tauri::command]
@@ -700,6 +717,10 @@ fn open(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Err
     if platform::reopen::ask(&base) {
         std::process::exit(0);
     }
+    // The folder can be on a drive that is not there: the launcher opens all the same.
+    if let Err(error) = std::env::current_exe().map_err(Into::into).and_then(|exe| updater::recover_runtime(&base, &exe)) {
+        startup::log(&base, &format!("The last update could not be recovered: {error:#}"));
+    }
     fs::create_dir_all(base.join("webview"))?;
     let initial_discord = Config::load(&base)
         .map(|c| c.discord)
@@ -773,6 +794,7 @@ fn main() {
             runtime_status,
             install_runtimes,
             import_runtime,
+            open_runtime_folder,
             check_update,
             install_update,
             open_logs,

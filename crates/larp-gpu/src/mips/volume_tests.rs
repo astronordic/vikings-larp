@@ -262,5 +262,6 @@ fn queued_drop_can_be_the_last_whole_source_before_a_failed_growth() {
 fn non_volume_growth_still_uses_only_the_requested_delta() {
     let mut r = volume();
     r.key[0] = D3D12_RESOURCE_DIMENSION_TEXTURE2D.0 as u32;
+    show_base(&mut Store::default(), &mut r);
     assert_eq!(level_delta(&r, 1), (1, 2));
 }

@@ -304,6 +304,9 @@ impl Source for Scripted {
     fn pad_is_playstation(&self, slot: usize) -> bool {
         self.host.pad_is_playstation(slot)
     }
+    fn pad_read_over_hid(&self, slot: usize) -> bool {
+        self.host.pad_read_over_hid(slot)
+    }
     fn apply_script(&mut self, slot_zero: &mut Option<PadState>) -> bool {
         self.advance();
         *slot_zero = Some(self.over(slot_zero.unwrap_or_default()));

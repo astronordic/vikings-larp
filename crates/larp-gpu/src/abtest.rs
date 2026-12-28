@@ -27,7 +27,7 @@
 //!
 //! Only for switches that ask here: the flags of `crate::perf_flags` and
 //! those that call [`pick`]. A switch must be one that can change between
-//! two uses.
+//! two uses. One that does not go both ways is told in the log ([`idle`]).
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
@@ -36,12 +36,17 @@ use std::time::{Duration, Instant};
 /// Switches at most: those [`on_in`] has a pattern for.
 const MOST: usize = 8;
 
+/// The stretches in which every switch is on and off ([`on_in`]).
+const ROUND: u32 = 16;
+
 /// Whether `LARP_AB` names a switch; false until [`frame`] first ran.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// How many stretches there were before this one.
 static STRETCH: AtomicU32 = AtomicU32::new(0);
 /// The switches that are on now, a bit each.
 static WAYS: AtomicU32 = AtomicU32::new(0);
+/// The switches read while off and while on since the last round began ([`idle`]).
+static READ: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
 /// Where the benchmark's flight is ([`at`]); 0 without one.
 static PLACE: AtomicU64 = AtomicU64::new(0);
 
@@ -117,7 +122,12 @@ pub fn pick(switch: &str, normal: bool) -> bool {
 #[cold]
 fn flipped(switch: &str) -> Option<bool> {
     let at = asked()?.switches.iter().position(|name| name == switch)?;
-    Some(WAYS.load(Relaxed) >> at & 1 == 1)
+    let on = WAYS.load(Relaxed) >> at & 1 == 1;
+    let read = &READ[usize::from(on)];
+    if read.load(Relaxed) >> at & 1 == 0 {
+        read.fetch_or(1 << at, Relaxed);
+    }
+    Some(on)
 }
 
 /// The stretch it is and each switch with the way it goes now, for counters
@@ -131,10 +141,25 @@ pub fn now() -> Option<(u32, String)> {
     })
 }
 
+/// The switches (`+` between) not in both of `read`: they did not go both ways
+/// in a round, so their two ways measure the same. `None` when that is no news
+/// since `said`; empty once every switch does.
+fn idle(read: [u32; 2], switches: &[String], said: &mut Option<String>) -> Option<String> {
+    let both = read[0] & read[1];
+    let names: Vec<_> = switches.iter().enumerate().filter(|(i, _)| both >> i & 1 == 0).map(|(_, n)| n.as_str()).collect();
+    let names = names.join("+");
+    if *said.get_or_insert_default() == names {
+        return None;
+    }
+    *said = Some(names.clone());
+    Some(names)
+}
+
 struct Measured {
     is: Stretch,
     since: Instant,
     frames: Vec<[u32; 3]>,
+    said: Option<String>,
 }
 
 /// Once per present: the time since the one before, the draws, and what the
@@ -149,7 +174,7 @@ pub(crate) fn frame(us: u32, draws: u64, prep_us: u64) {
         let is = Stretch { lap: 0, number: 0 };
         WAYS.store(is.ways(switches.len()), Relaxed);
         ACTIVE.store(true, Relaxed);
-        Measured { is, since: now, frames: Vec::new() }
+        Measured { is, since: now, frames: Vec::new(), said: None }
     });
     measured.frames.push([us, u32::try_from(draws).unwrap_or(u32::MAX), u32::try_from(prep_us).unwrap_or(u32::MAX)]);
     let next = measured.is.next(PLACE.load(Relaxed), now - measured.since, *lasts);
@@ -168,7 +193,17 @@ pub(crate) fn frame(us: u32, draws: u64, prep_us: u64) {
     tracing::info!("{line}");
     (measured.is, measured.since) = (next, now);
     WAYS.store(next.ways(switches.len()), Relaxed);
-    STRETCH.fetch_add(1, Relaxed);
+    if (STRETCH.fetch_add(1, Relaxed) + 1).is_multiple_of(ROUND) {
+        match idle(READ.each_ref().map(|r| r.swap(0, Relaxed)), switches, &mut measured.said) {
+            Some(names) if names.is_empty() => tracing::info!("LARP_AB: every switch goes both ways now"),
+            Some(names) => tracing::warn!(
+                switches = names,
+                "LARP_AB: these switches did not go both ways in {ROUND} stretches, so their two ways measure the same: \
+                 they are read once at the start, do not ask LARP_AB, or nothing in the scene uses them"
+            ),
+            None => {}
+        }
+    }
 }
 
 #[cfg(test)]
@@ -186,6 +221,20 @@ mod tests {
             assert_eq!(parse(wrong), None, "{wrong}");
         }
         assert!(parse(&["LARP_X"; MOST].join("+")).is_some() && parse(&["LARP_X"; MOST + 1].join("+")).is_none());
+    }
+
+    #[test]
+    fn a_switch_not_read_both_ways_in_a_round_is_told() {
+        let names = ["LARP_A".to_owned(), "LARP_B".to_owned(), "LARP_C".to_owned()];
+        let mut said = None;
+        // A was read both ways, B only while it was on, C never.
+        assert_eq!(idle([0b011, 0b001], &names, &mut said), Some("LARP_B+LARP_C".to_owned()));
+        assert_eq!(idle([0b011, 0b001], &names, &mut said), None, "said once");
+        assert_eq!(idle([0b011, 0b011], &names, &mut said), Some("LARP_C".to_owned()));
+        assert_eq!(idle([0b111, 0b111], &names, &mut said), Some(String::new()));
+        assert_eq!(idle([0b111, 0b111], &names, &mut said), None);
+        // All read from the first round on: nothing to say.
+        assert_eq!(idle([0b111, 0b111], &names, &mut None), None);
     }
 
     #[test]

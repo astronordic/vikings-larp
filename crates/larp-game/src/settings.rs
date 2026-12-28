@@ -637,7 +637,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "display_mode",
         page: Page::Picture,
         label: "Window mode",
-        about: "Borderless: fills the whole monitor with Direct Flip and instant Alt+Tab (default). Windowed: standard movable window with a frame. Alt+Enter toggles while playing.",
+        about: "Borderless fills the whole monitor, with instant Alt+Tab (default). Windowed is a movable window. Alt+Enter switches while playing.",
         target: Target::DisplayMode,
         choices: TitleChoices::Fixed(&[c("borderless", 1.0), c("windowed", 0.0)]),
         when: When::Now,
@@ -796,7 +796,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "beer_rr",
         page: Page::Picture,
         label: "Max Ray Tracing",
-        about: "Beer RR reflections: sharper on water, wet roads, glass and cars. Needs an RTX card, DLSS and Ray Reconstruction.",
+        about: "Beer RR reflections: sharper on water, wet roads, glass and cars. Needs an RTX card over 10 GB, DLSS and Ray Reconstruction.",
         target: Target::BeerRr,
         choices: TitleChoices::Fixed(SWITCH),
         when: When::Start("the title's code is patched for it once, before it runs"),
@@ -806,7 +806,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "neural_rendering",
         page: Page::Picture,
         label: "Neural Rendering (DLSS 5)",
-        about: "Off by default. Native Windows + upscaler. Get Runtimes in System. RTX 50 uses NVIDIA-signed NGX. RTX 20/30/40 uses hash-pinned openNR.",
+        about: "Off by default. Needs an upscaler and its files from the launcher's Runtimes tab. RTX 50: NVIDIA-signed NGX. RTX 20/30/40: hash-pinned openNR.",
         target: Target::NeuralRendering,
         choices: TitleChoices::Fixed(&[c("off", 0.0), c("on", 1.0)]),
         when: When::Now,
@@ -826,7 +826,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_generation",
         page: Page::Picture,
         label: "Frame generation",
-        about: "Pictures generated between the title's frames: one, two or three to each (2x to 4x). NVIDIA DLSS frame generation: RTX 40/50 or MFG-Unlocker. Needs DLSS upscaling.",
+        about: "Pictures made between the title's frames: one, two or three to each. Needs DLSS upscaling and an RTX 40/50 card or MFG-Unlocker.",
         target: Target::FrameGeneration,
         choices: TitleChoices::Fixed(&[c("off", 0.0), c("2x", 1.0), c("3x", 2.0), c("4x", 3.0)]),
         when: When::Now,
@@ -836,7 +836,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "reflex",
         page: Page::Picture,
         label: "NVIDIA Reflex",
-        about: "The driver starts each frame's game tick as late as the card can take the frame, so what the pad does shows sooner. Boost also holds the card at its highest clock. NVIDIA cards.",
+        about: "Starts each frame's game tick as late as the card can take it, so the pad's input shows sooner. Boost also holds the card at its highest clock.",
         target: Target::Reflex,
         choices: TitleChoices::Fixed(&[c("off", 0.0), c("on", 1.0), c("boost", 2.0)]),
         when: When::Now,
@@ -846,7 +846,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_warp",
         page: Page::Picture,
         label: "Reflex 2 Frame Warp",
-        about: "Experimental. Warps the 3D view to your aim. RTX, nvngx_latewarp.dll and an upscaler. Alone or with DLSS FG. Off by default.",
+        about: "Experimental. Warps the 3D view to your aim. Needs RTX and an upscaler. Alone or with DLSS FG. Off by default.",
         target: Target::FrameWarp,
         choices: TitleChoices::Fixed(&[c("off", 0.0), c("on", 1.0)]),
         when: When::Now,
@@ -866,7 +866,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "texture_detail",
         page: Page::Picture,
         label: "Texture detail",
-        about: "Streamed textures one or two levels coarser than the title asks for, at every distance: each level down takes about three quarters off the nearest textures' memory on the card. For a card whose memory fills (the VRAM row of the panel, F9).",
+        about: "Textures one or two levels coarser, for a card whose memory fills (VRAM in the F9 panel). Each level saves about three quarters of the nearest ones.",
         target: Target::TextureDetail,
         choices: TitleChoices::Fixed(&[c("full", 0.0), c("1 level down", 1.0), c("2 levels down", 2.0)]),
         when: When::Now,
@@ -952,7 +952,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "draw_scale",
         page: Page::Picture,
         label: "Draw distance scale",
-        about: "Scales object, grass and nearby texture detail distances. Default 100%. Higher values increase CPU and VRAM use.",
+        about: "Scales how far objects and grass are drawn. Default 100%. Higher values increase CPU and VRAM use.",
         target: Target::DrawScale,
         choices: TitleChoices::Fixed(DRAW_SCALE),
         when: When::Now,
@@ -1253,6 +1253,13 @@ mod tests {
         lines
     }
 
+    /// The F10 menu draws two lines of 74 columns and drops the rest.
+    #[test]
+    fn every_explanation_fits_the_menu() {
+        let long: Vec<_> = SETTINGS.iter().filter(|s| lines(s.about, 74) > 2).map(|s| s.key).collect();
+        assert!(long.is_empty(), "{long:?}");
+    }
+
     #[test]
     fn resolution_offers_listed_and_patched_sizes_in_descending_order() {
         let def = SETTINGS.iter().find(|s| s.key == "resolution").unwrap();
@@ -1435,7 +1442,7 @@ mod tests {
         // F10 draws the value at column 34 and two 74-column rows of help.
         assert!(warp.label.len() < 32 && lines(warp.about, 74) <= 2, "{}", warp.about);
         assert!(warp.about.starts_with("Experimental"));
-        for needed in ["RTX", "nvngx_latewarp.dll", "upscaler", "DLSS FG", "Off by default"] {
+        for needed in ["RTX", "upscaler", "DLSS FG", "Off by default"] {
             assert!(warp.about.contains(needed), "{needed}");
         }
         let reach = SETTINGS.iter().find(|s| s.key == "frame_warp_reach").unwrap();

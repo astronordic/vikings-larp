@@ -265,7 +265,7 @@ fn hardware_read_drop_and_recovery_queue_only_allocated_textures() {
         if Arc::ptr_eq(from, &initial) && Arc::ptr_eq(into, &coarse) && Arc::ptr_eq(hosted, &coarse))
     );
     // Simulate an allocation refusal without putting the adapter under
-    // memory pressure. The following real full read must bridge level 1.
+    // memory pressure. The following growth must bridge level 1.
     with_mips(|m| {
         let r = record_in(&mut m.slots, handle).unwrap();
         fresh(r, (1, 3)).failed_for_test();
@@ -278,7 +278,8 @@ fn hardware_read_drop_and_recovery_queue_only_allocated_textures() {
     let full = shown(0);
     let ops = take();
     assert!(matches!(ops.last(), Some(Op::Shows { hosted, .. }) if Arc::ptr_eq(hosted, &full)));
-    assert!(!ops.iter().any(|op| matches!(op, Op::Copy { .. })));
+    // The change brought every level above the one still shown.
+    assert!(ops.iter().any(|op| matches!(op, Op::Copy { from, .. } if Arc::ptr_eq(from, &coarse))));
     release(handle);
 }
 
@@ -356,7 +357,8 @@ fn hardware_read_partial_array_keeps_old_then_recovers() {
     assert!(
         matches!(ops.last(), Some(Op::Shows { hosted, .. }) if Arc::ptr_eq(hosted, &recovered))
     );
-    assert!(!ops.iter().any(|op| matches!(op, Op::Copy { .. })));
+    // The change brought every level above the one still shown.
+    assert!(ops.iter().any(|op| matches!(op, Op::Copy { from, .. } if Arc::ptr_eq(from, &old))));
     release(handle);
 }
 
@@ -478,6 +480,40 @@ fn failed_same_base_replacement_and_growth_preserve_the_complete_texture() {
     assert!(Arc::ptr_eq(&store.by_name[&name].hosted, &recovered));
     let_go(&mut store, &r);
     assert!(store.by_name.is_empty());
+}
+
+#[test]
+fn a_growth_after_failed_ones_brings_every_level_from_the_shown_one() {
+    let mut store = Store::default();
+    let mut r = texture_2d();
+    let levels = levels_of(&r);
+    // The first residency failed: nothing is shown.
+    fresh(&mut r, (BASE.first, levels));
+    fail_allocation(&mut store, &mut r);
+    assert_eq!(level_delta(&r, 1), (1, levels));
+
+    show_base(&mut store, &mut r);
+    let growth = level_delta(&r, 1);
+    assert_eq!(growth, (1, BASE.first));
+    fresh(&mut r, growth);
+    // While it may succeed the next one builds on it.
+    let next = level_delta(&r, 0);
+    assert_eq!(next, (0, 1));
+    r.changes[0].done.clear();
+    r.changes[0].open = 1;
+    fresh(&mut r, next).failed_for_test();
+    r.changes[1].open = 1;
+    r.changes[0].open = 0;
+    advance_with(&mut store, HANDLE, &mut r, |_, _, _, _, _, _| panic!("nothing landed"));
+    // The second is still queued but can only be dropped.
+    assert_eq!(r.changes.len(), 1);
+    assert_eq!(level_delta(&r, 0), (0, 0), "no growth: the target is there already");
+    r.target = 1;
+    assert_eq!(level_delta(&r, 0), (0, BASE.first));
+    r.changes[0].open = 0;
+    advance_with(&mut store, HANDLE, &mut r, |_, _, _, _, _, _| panic!("a gap below it"));
+    assert!(r.changes.is_empty());
+    assert_eq!(level_delta(&r, 0), (0, BASE.first));
 }
 
 #[test]

@@ -248,7 +248,8 @@ mod tests {
             assert!(matches!(p.workers, 0 | 5..=8), "{}", p.id);
             assert!(p.workers <= 5 || !p.async_compute, "{}: >5 workers need async off", p.id);
         }
-        assert!(AUTO_OTHER.workers <= 5 || !AUTO_OTHER.async_compute);
+        let Values { workers, async_compute } = AUTO_OTHER;
+        assert!(workers <= 5 || !async_compute);
     }
 
     #[test]

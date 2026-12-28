@@ -141,6 +141,7 @@ type Gamepad = *mut c_void;
 type SetLed = unsafe extern "C" fn(Gamepad, u8, u8, u8) -> bool;
 type Properties = unsafe extern "C" fn(Gamepad) -> u32;
 type BooleanProperty = unsafe extern "C" fn(u32, *const c_char, bool) -> bool;
+type UsbId = unsafe extern "C" fn(Gamepad) -> u16;
 type Export = unsafe extern "system" fn() -> isize;
 
 /// The SDL functions used, with their signatures from SDL 3.4's headers.
@@ -150,6 +151,8 @@ macro_rules! api {
             set_led: Option<SetLed>,
             properties: Option<Properties>,
             boolean: Option<BooleanProperty>,
+            vendor: Option<UsbId>,
+            product: Option<UsbId>,
             $($field: $ty,)*
         }
 
@@ -160,6 +163,8 @@ macro_rules! api {
                     set_led: find(c"SDL_SetGamepadLED").ok().map(|f| unsafe { std::mem::transmute::<Export, SetLed>(f) }),
                     properties: find(c"SDL_GetGamepadProperties").ok().map(|f| unsafe { std::mem::transmute::<Export, Properties>(f) }),
                     boolean: find(c"SDL_GetBooleanProperty").ok().map(|f| unsafe { std::mem::transmute::<Export, BooleanProperty>(f) }),
+                    vendor: find(c"SDL_GetGamepadVendor").ok().map(|f| unsafe { std::mem::transmute::<Export, UsbId>(f) }),
+                    product: find(c"SDL_GetGamepadProduct").ok().map(|f| unsafe { std::mem::transmute::<Export, UsbId>(f) }),
                     $($field: {
                         let f = find($name)?;
                         // SAFETY: SDL's export of that name, of that signature.
@@ -240,6 +245,13 @@ impl Api {
         Some(set)
     }
 
+    /// The pad's vendor and product id, `None` where SDL does not know them.
+    fn ids(&self, pad: Gamepad) -> Option<(u16, u16)> {
+        // SAFETY: pad is open on the owning SDL thread.
+        let ids = unsafe { (self.vendor?(pad), self.product?(pad)) };
+        (ids.0 != 0).then_some(ids)
+    }
+
     /// SDL's message for the last error on this thread.
     fn error(&self) -> String {
         // SAFETY: SDL's own string, valid until its next call on this thread.
@@ -286,6 +298,12 @@ fn is_playstation_name(name: &str) -> bool {
         || lower.contains("sony")
 }
 
+/// Whether the HID reader would read this pad too: by its ids, as other
+/// makers' pads can have PlayStation names; by the name without them.
+fn read_over_hid(ids: Option<(u16, u16)>, is_playstation: bool) -> bool {
+    ids.map_or(is_playstation, |(vendor, product)| super::playstation::Sony::of(vendor, product).is_some())
+}
+
 /// A slot's pad as the poll reads it.
 #[derive(Clone, Copy)]
 struct Snapshot {
@@ -297,6 +315,8 @@ struct Snapshot {
     changes: u32,
     /// Whether this pad is a PlayStation controller (DualSense / DualShock 4).
     is_playstation: bool,
+    /// [`read_over_hid`].
+    over_hid: bool,
 }
 
 /// Between the thread and the source.
@@ -325,6 +345,10 @@ impl Source for Sdl {
 
     fn pad_is_playstation(&self, slot: usize) -> bool {
         lock(&self.shared.pads)[slot].is_some_and(|p| p.is_playstation)
+    }
+
+    fn pad_read_over_hid(&self, slot: usize) -> bool {
+        lock(&self.shared.pads)[slot].is_some_and(|p| p.over_hid)
     }
 
     fn keys(&mut self) -> Vec<KeyState> {
@@ -432,6 +456,7 @@ struct Pad {
     raw: Raw,
     led: Option<SetLed>,
     is_playstation: bool,
+    over_hid: bool,
     sent_led: Option<(Rgb, Instant)>,
     focus_resync: xbox_led::FocusResync,
     /// The speeds being held, and when they were last sent.
@@ -583,8 +608,12 @@ fn run(ready: SyncSender<Result<String, String>>, shared: &Shared) {
         thread.stop();
         return;
     }
+    // SDL lights the pads it knows an LED of. GameSir's and PadLights.ini's
+    // are not among them; the Guide worker could write to the same Elite pad.
     if thread.api.set_led.is_none() {
         xbox_led::start();
+    } else {
+        super::padlights::start();
     }
     let ticker = Ticker::new();
     while !STOP.load(Ordering::Acquire) {
@@ -648,6 +677,7 @@ impl Thread<'_> {
             // SAFETY: an open gamepad; its name or null.
             let name = unsafe { text((self.api.get_gamepad_name)(gamepad)) };
             let is_playstation = is_playstation_name(&name);
+            let over_hid = read_over_hid(self.api.ids(gamepad), is_playstation);
             tracing::info!(slot, is_playstation, "host pads: connected: {name}");
             let raw = Raw::read(&self.api, gamepad);
             self.pads[slot] = Some(Pad {
@@ -657,6 +687,7 @@ impl Thread<'_> {
                 raw,
                 led: self.api.led(gamepad),
                 is_playstation,
+                over_hid,
                 sent_led: None,
                 focus_resync: xbox_led::FocusResync::new(),
                 rumble: None,
@@ -669,6 +700,7 @@ impl Thread<'_> {
                 down: raw.down(),
                 changes: self.changes[slot],
                 is_playstation,
+                over_hid,
             });
         }
     }
@@ -690,6 +722,7 @@ impl Thread<'_> {
                     down: raw.down(),
                     changes: self.changes[slot],
                     is_playstation: is_playstation_name(&pad.name),
+                    over_hid: pad.over_hid,
                 });
             }
         }
@@ -802,6 +835,17 @@ mod tests {
         assert!(!led_due(last, red, now + Duration::from_secs(1)));
         assert!(!led_due(last, [0; 3], now + Duration::from_millis(16)));
         assert!(led_due(last, [0; 3], now + xbox_led::PERIOD));
+    }
+
+    #[test]
+    fn only_the_pads_the_hid_reader_reads_keep_it_off() {
+        assert!(is_playstation_name("Victrix Pro BFG for PS5"));
+        assert!(!read_over_hid(Some((0x0e6f, 0x0214)), true));
+        // A DualShock 3 has the maker's id, but the reader does not know it.
+        assert!(!read_over_hid(Some((0x054c, 0x0268)), true));
+        assert!(read_over_hid(Some((0x054c, 0x0ce6)), true));
+        assert!(read_over_hid(None, true));
+        assert!(!read_over_hid(None, false));
     }
 
     #[test]

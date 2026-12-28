@@ -124,6 +124,8 @@ fn submit(queue: &GuestObject, list: &GuestObject) {
     assert_eq!(close(list.0), S_OK);
     let execute: extern "system" fn(This, u32, *const This) = unsafe { transmute(queue.slot(10)) };
     execute(queue.0, 1, &list.0);
+    // `LARP_SUBMIT_AHEAD` sends on a thread of its own.
+    crate::submitahead::drain(crate::submitahead::Drain::Other);
 }
 
 struct GuestWords {

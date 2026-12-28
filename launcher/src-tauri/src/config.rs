@@ -269,6 +269,11 @@ pub struct Config {
     pub discord: DiscordRpc,
 }
 
+/// The folder `LARP_SHADER_REPLACE` names. `0` and `off` turn the replacements off in the game alone.
+fn shader_replace_folder(var: Option<std::ffi::OsString>) -> PathBuf {
+    var.filter(|v| v != "0" && !v.eq_ignore_ascii_case("off")).map(PathBuf::from).unwrap_or_default()
+}
+
 impl Config {
     pub fn initial(base: &Path) -> Self {
         let from_env = |key| {
@@ -310,7 +315,7 @@ impl Config {
                 data_dir,
                 bindings,
                 cache_dir: from_env("LARP_CACHE_DIR").unwrap_or_else(|| base.join("cache")),
-                shader_replace: from_env("LARP_SHADER_REPLACE").unwrap_or_default(),
+                shader_replace: shader_replace_folder(env::var_os("LARP_SHADER_REPLACE")),
             },
             ..Self::default()
         }
@@ -838,6 +843,16 @@ fn review_console(launch: &mut LaunchOptions, vram: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_switched_off_replacement_is_no_folder() {
+        use super::*;
+        for off in ["", "0", "off", "OFF"] {
+            assert_eq!(shader_replace_folder(Some(off.into())), PathBuf::new(), "{off}");
+        }
+        assert_eq!(shader_replace_folder(None), PathBuf::new());
+        assert_eq!(shader_replace_folder(Some(r"D:\shaders".into())), PathBuf::from(r"D:\shaders"));
+    }
+
     #[test]
     fn inherited_series_s_moves_to_series_x_once_on_roomy_cards() {
         use super::*;

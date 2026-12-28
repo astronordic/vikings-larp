@@ -1590,7 +1590,7 @@ mod tests {
         let list = host.new_list().unwrap();
         let size = surfaces::BIAS_BYTES as u64;
         let source = hit::make_buffer(
-            &host.device, size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE,
+            &host.device, size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
             D3D12_RESOURCE_STATE_COMMON,
         ).unwrap();
         let (upload, mapped) = host.upload_buffer(crate::hostmem::Pool::Bind, size).unwrap();

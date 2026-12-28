@@ -399,7 +399,10 @@ pub(super) fn close(shadow: &Arc<Shadow>, direct: &Direct) {
                     drop(writing);
                     drop(sends);
                     drop(made.take());
-                    let Some(buffer) = want.make_for_close() else { return super::no_upload(shadow) };
+                    let Some(buffer) = super::make_for_close(want) else {
+                        super::owe(shadow, super::Upload::Written);
+                        return super::no_upload(shadow);
+                    };
                     made = Some(buffer);
                     continue;
                 }

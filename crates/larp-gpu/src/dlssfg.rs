@@ -2252,7 +2252,9 @@ fn streamline_frame(
         set_generated_each(active_count);
     }
     let continuous = continuous && focused && !changed && active_count == count;
-    p.earlier = Some(view);
+    // The present that re-arms goes out with DLSS-G off: the next one, the
+    // first it is on for again, starts with a reset.
+    p.earlier = (!focus_regained).then_some(view);
     drop(side);
     if reset {
         RESETS.fetch_add(1, Relaxed);

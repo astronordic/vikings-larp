@@ -469,7 +469,7 @@ fn views_write() -> std::sync::RwLockWriteGuard<'static, Views> {
 }
 
 /// The runtime mapped `[at, at + len)` as a view of `section` from
-/// `offset` on. Call after [`crate::title_memory_remapped`] of the range.
+/// `offset` on. Call after [`crate::title_memory_mapped`] of the range.
 pub fn title_memory_view(at: usize, len: usize, section: usize, offset: u64) {
     let needs_notify = {
         let mut v = views_write();

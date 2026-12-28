@@ -1377,6 +1377,12 @@ fn free(m: &mut Mips, handle: u64) {
 /// earlier queued change could still be the last one to succeed. If that
 /// leaves a gap, use the whole requested suffix from the growth's own read.
 /// Detiling a partial volume is still refused. Drops bring no bytes.
+///
+/// Any other growth brings the levels down to the one the handle will hold
+/// when its turn comes ([`held_from`]): after a change that failed that is
+/// coarser than the target, and a growth of the levels above the target
+/// alone would be refused as well, and every one after it. The front end
+/// reads what the change brings ([`change_end`]).
 fn level_delta(r: &Record, first: u32) -> (u32, u32) {
     let before = r.target;
     if first < before
@@ -1387,7 +1393,29 @@ fn level_delta(r: &Record, first: u32) -> (u32, u32) {
     {
         return (first, levels_of(r).max(first));
     }
-    (first, before.max(first))
+    if first < before {
+        return (first, before.max(held_from(r)));
+    }
+    (first, first)
+}
+
+/// The first level the handle holds once its queued changes are through, as
+/// far as is known now: one that builds on a level nothing before it brings
+/// is dropped ([`advance_until`]), and what was shown stays.
+fn held_from(r: &Record) -> u32 {
+    let shown = r.shown.as_ref().map_or_else(|| levels_of(r), |(base, ..)| *base);
+    r.changes.iter().fold(shown, |held, c| if c.found || c.new.1 >= held { c.first } else { held })
+}
+
+/// The level the levels end at that the handle's open change brings
+/// ([`set_levels`]): the front end reads those from there up. That is the
+/// first level the title takes the handle to hold, or a coarser one after a
+/// change that failed. `None` for a handle not known, or with no change open.
+pub fn change_end(handle: u64) -> Option<u32> {
+    with_mips_read(|m| {
+        let r = mip_record_ref(m?, handle).ok()?;
+        r.changes.back().filter(|c| !c.issued).map(|c| c.new.1)
+    })
 }
 
 // Adapted from VODKA v0.8.0 / larp-more-better v0.7.0, GPL-3.0-or-later

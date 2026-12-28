@@ -1892,6 +1892,8 @@ impl HostPipeline {
         // Where the driver keeps the static samplers (`super::samplers`).
         let mut places: Vec<u8> = Vec::new();
         let mut bound = Vec::with_capacity(stages.len());
+        // Three colour targets or more: the G-buffer.
+        let world = compute.is_none() && g.is_some_and(|g| g.targets.NumRenderTargets >= 3);
         for (i, &(shader, visibility, quad)) in stages.iter().enumerate() {
             let first_param = params.len();
             let stage_lean = lean.of(i);
@@ -2244,11 +2246,7 @@ impl HostPipeline {
                     ShaderVisibility: visibility,
                 });
             }
-            // Three colour targets or more: the G-buffer.
-            let world = visibility == D3D12_SHADER_VISIBILITY_PIXEL
-                && compute.is_none()
-                && g.is_some_and(|g| g.targets.NumRenderTargets >= 3);
-            let own = super::samplers::given(&t.static_samplers, world);
+            let own = super::samplers::given(&t.static_samplers, world && visibility == D3D12_SHADER_VISIBILITY_PIXEL);
             places.extend(super::samplers::places(&host.device, &own));
             for (n, s) in own.iter().enumerate() {
                 samplers.push(D3D12_STATIC_SAMPLER_DESC {
@@ -2355,7 +2353,7 @@ impl HostPipeline {
             canonical = if compute.is_some() {
                 super::cs_canon::try_create(&mut bound, make)
             } else {
-                super::gfx_canon::try_create(&mut bound, make)
+                super::gfx_canon::try_create(&mut bound, world, make)
             };
         }
         let canonical_root = canonical.is_some();

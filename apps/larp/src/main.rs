@@ -345,10 +345,15 @@ enum Command {
     Config,
     /// Put NVIDIA's shader heap setting into this program's driver profile
     /// (`larp-gpu` `nvprofile.rs`). Exit code 0 set, 1 failed, 2 needs
-    /// administrator rights, 3 nothing to do here.
+    /// administrator rights, 3 nothing to do here, 4 needs them for the
+    /// driver's shader cache settings only.
     // VILauncher reports the hyphenated spelling (#668).
     #[command(visible_alias = "nv-profile")]
-    Nvprofile,
+    Nvprofile {
+        /// The folder for the driver's shader cache, where this runs as another account than the player's.
+        #[arg(long, value_name = "FOLDER")]
+        dxcache: Option<PathBuf>,
+    },
 }
 
 impl Command {
@@ -516,8 +521,8 @@ fn main() -> Result<()> {
             run::run(&exe, unimplemented, strict, execute, console, stream_budget, card_budget, &title_args)
         }
         Command::Config => show_config(),
-        Command::Nvprofile => {
-            let status = larp_hle::nvprofile::command();
+        Command::Nvprofile { dxcache } => {
+            let status = larp_hle::nvprofile::command(dxcache.as_deref());
             larp_core::logging::flush();
             std::process::exit(status)
         }
@@ -573,11 +578,14 @@ mod tests {
     fn nvprofile_answers_to_nv_profile_too() {
         for name in ["nvprofile", "nv-profile"] {
             let cli = Cli::try_parse_from(["vodka", name]).unwrap_or_else(|e| panic!("{name}: {e}"));
-            assert!(matches!(cli.command, Command::Nvprofile), "{name}");
+            assert!(matches!(cli.command, Command::Nvprofile { dxcache: None }), "{name}");
             let help = Cli::try_parse_from(["vodka", name, "--help"]).err().expect("subcommand help");
             assert_eq!(help.kind(), ErrorKind::DisplayHelp, "{name}");
         }
         assert!(Cli::try_parse_from(["vodka", "nv_profile"]).is_err());
+        // As the launcher starts it with administrator rights.
+        let cli = Cli::try_parse_from(["vodka", "nvprofile", "--dxcache", r"C:\Users\a b\dxcache"]).unwrap();
+        assert!(matches!(cli.command, Command::Nvprofile { dxcache: Some(dir) } if dir.as_os_str() == r"C:\Users\a b\dxcache"));
     }
 
     #[test]

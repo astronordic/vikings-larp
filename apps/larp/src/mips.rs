@@ -761,6 +761,15 @@ fn slot_takes(t: &At, slot: Slot, memory: u64) {
     }
 }
 
+/// The count of levels a growth's reads start above: the title's `cur`, or
+/// the fewer the layer still holds after a change that failed, whose levels
+/// this growth brings too (`end`: the level its change's levels end at,
+/// `layer::change_end`). The reads go to the layer's own memory; the title's
+/// counts stay as they are.
+fn held_levels(entries: u32, cur: u32, end: Option<u32>) -> u32 {
+    end.map_or(cur, |end| entries.saturating_sub(end).min(cur))
+}
+
 /// `tex_mip_commit_levels_q(texinfo, entry)` 0x1443C4850: the reads of the
 /// job's new levels. A whole set: one read of it into the whole handle. In
 /// place: per new level entry (one read of them all for a single slice).
@@ -810,7 +819,7 @@ fn commit_levels(t: &At, texinfo: usize, entry: Entry) {
         // 0x1443C4945: in place -> in place, the slot texture's handle grows.
         let handle = self::memory(slot.texture());
         set_levels(handle, class.first(w));
-        (handle, cur)
+        (handle, held_levels(class.entries(), cur, layer::change_end(handle)))
     } else {
         // 0x1443C48C1: whole -> in place, every level into the new handle.
         (entry.memory(), 0)
@@ -2724,6 +2733,20 @@ pub fn install(blake3_hex: &str, base: usize) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn a_growth_reads_from_the_level_the_layer_holds() {
+    // Six level entries; the title holds four levels (entries 2 to 5).
+    assert_eq!(held_levels(6, 4, Some(2)), 4);
+    // The growths to three and to four levels failed: two are held.
+    assert_eq!(held_levels(6, 4, Some(4)), 2);
+    // Nothing was ever shown: the change ends at the texture's last level.
+    assert_eq!(held_levels(6, 4, Some(11)), 0);
+    // A drop that failed left more levels than the title counts.
+    assert_eq!(held_levels(6, 4, Some(1)), 4);
+    assert_eq!(held_levels(6, 4, None), 4);
 }
 
 #[cfg(test)]

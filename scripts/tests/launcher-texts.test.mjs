@@ -49,6 +49,17 @@ test('the labels and descriptions of the settings pages are in Brazilian Portugu
   assert.deepEqual([...missing], [])
 })
 
+test('every language has the errors of files and folders', async () => {
+  for (const lang of locales) {
+    const known = await texts(lang)
+    for (const text of [
+      'The Windows folder could not be located', 'Opening the logs folder', 'Creating the logs folder', 'Opening the mods folder',
+      'Creating the mods folder', 'Opening the runtimes folder', 'Reading {0}', 'Opening {0}', 'Copying {0}',
+      'ATTRIBUTION.md is missing beside the launcher. Extract the full package again.',
+    ]) assert.ok(Object.hasOwn(known, text), `${lang}: ${text}`)
+  }
+})
+
 Object.assign(globalThis, {
   document: { documentElement: {}, body: null },
   localStorage: { getItem: () => null, setItem: () => {} },
@@ -66,7 +77,7 @@ test('a text without a translation is never translated in part', async () => {
 })
 
 test('texts made of several sentences are in Brazilian Portuguese to the end', async () => {
-  const { setLanguage, translateString } = await load('i18n.ts')
+  const { setLanguage, translateError, translateString } = await load('i18n.ts')
   await setLanguage('pt-BR')
   const values = 'Auto uses the Intel P+E cores values: 8 Subrender Workers, Async Compute Off.'
   const hint = 'It came from DLSS / Frame Generation: turn off Built-in MFG-Unlocker or Frame Generation and update your NVIDIA driver.'
@@ -82,8 +93,16 @@ test('texts made of several sentences are in Brazilian Portuguese to the end', a
     'DXGI_ERROR_DEVICE_HUNG 0x887A0006 (process exit 0x887A0005). Please keep the latest log from Console → Open Logs Folder. Include the error, GPU, driver version, Frame Generation setting and scene in your report. Redact personal paths.',
   ]) {
     const shown = translateString(text)
+    assert.equal(translateError(text), shown)
     assert.doesNotMatch(shown, /\b(?:the|and|with|your|from|See|Auto uses|Compute|Play|Subrender)\b/i, shown)
   }
+})
+
+test('the causes of an error do not keep it in English', async () => {
+  const { setLanguage, translateError } = await load('i18n.ts')
+  await setLanguage('pt-BR')
+  assert.equal(translateError('Opening the mods folder: Acesso negado. (os error 5)'), 'Abrindo a pasta de mods: Acesso negado. (os error 5)')
+  assert.equal(translateError('Not a text: Opening the mods folder'), 'Not a text: Opening the mods folder')
 })
 
 test('a value inside a text is translated when it is a text of its own', async () => {

@@ -191,6 +191,15 @@ export function translateString(raw: string): string {
   return text === core ? raw : raw.slice(0, start) + text + raw.slice(start + core.length)
 }
 
+/** An error with its causes, "Opening the logs folder: Access is denied.": each part that is a text of ours, up to the first that is not. */
+export function translateError(raw: string): string {
+  const cut = raw.indexOf(': ')
+  const [head, cause] = [raw.slice(0, cut), raw.slice(cut + 2)]
+  // Before the patterns: "Opening {0}" also matches the whole of the text above.
+  if (cut > 0 && !Object.hasOwn(messages, raw) && Object.hasOwn(messages, head)) return `${messages[head]}: ${translateError(cause)}`
+  return translateString(raw)
+}
+
 // ---------------------------------------------------------------------------
 // DOM translation
 // ---------------------------------------------------------------------------

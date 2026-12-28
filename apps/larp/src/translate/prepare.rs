@@ -86,6 +86,14 @@ struct State {
     aborted: bool,
 }
 
+/// How the queue stood at a look of [`Queue::report_status`].
+#[derive(Clone, Copy)]
+struct Look {
+    active: usize,
+    closed: bool,
+    aborted: bool,
+}
+
 #[derive(Default)]
 struct Queue {
     state: Mutex<State>,
@@ -186,7 +194,7 @@ impl Queue {
         &self,
         interval: Duration,
         mut report: impl FnMut(String),
-        mut progress: impl FnMut(),
+        mut progress: impl FnMut(Look),
         mut recover_ram: impl FnMut(),
     ) {
         let mut reported = None;
@@ -210,9 +218,9 @@ impl Queue {
                 q = lock(&self.state);
                 continue;
             }
-            // Admission ends before the last driver calls return. A panicking
-            // worker can skip finish(), leaving an outstanding active count.
-            if q.aborted || (drained && q.active == 0) {
+            // Admission ends before the last driver calls return, after a
+            // worker's panic too: the others can still be in the driver.
+            if drained && q.active == 0 {
                 return;
             }
             // The scanner and the compiler run together. Check at the end of
@@ -222,14 +230,15 @@ impl Queue {
             if tick || (q.closed && !scan_finished) {
                 scan_finished = q.closed;
                 let ram_limited = !drained && matches!(q.limit, Some((MemoryLimit::Ram, _)));
+                let look = Look { active: q.active, closed: q.closed, aborted: q.aborted };
                 drop(q);
                 if ram_limited {
                     recover_ram();
                 }
                 if tick {
-                    if scan_finished {
-                        progress();
-                    }
+                    // During the scan too: with every worker stuck the queue
+                    // stays full and the scan never ends.
+                    progress(look);
                     next_progress = Instant::now() + interval;
                 }
                 q = lock(&self.state);
@@ -257,6 +266,15 @@ impl Queue {
         self.space.notify_one();
         // Another worker may have been held back by a low commit limit.
         self.ready.notify_one();
+    }
+}
+
+/// A container being worked on: finished when done with, on unwinding too.
+struct Working<'a>(&'a Queue, usize);
+
+impl Drop for Working<'_> {
+    fn drop(&mut self) {
+        self.0.finish(self.1);
     }
 }
 
@@ -356,10 +374,11 @@ impl StallClock {
     }
 
     /// One look counts for two intervals at most: a PC that slept is no stall.
-    fn stalled(&mut self, done: usize, now: Instant, limit: Duration) -> bool {
+    /// Nor is a scan that has found no work: a slow disk.
+    fn stalled(&mut self, done: usize, active: usize, now: Instant, limit: Duration) -> bool {
         let step = now.saturating_duration_since(self.seen).min(PROGRESS_INTERVAL * 2);
         self.seen = now;
-        if done != self.done {
+        if done != self.done || active == 0 {
             self.done = done;
             self.idle = Duration::ZERO;
         } else {
@@ -372,20 +391,25 @@ impl StallClock {
 /// Ends the preparation with what it has. Every finished shader is already in
 /// its own file; the game makes the others when it needs them. The scope
 /// cannot be left while a worker sits in the driver, and an ordinary exit
-/// would run the driver's own teardown, so the process ends at once.
-fn leave_stalled(done: usize, total: usize, idle: Duration, failures: u64) -> ! {
+/// would run the driver's own teardown, so the process ends at once. `total`
+/// is not known while the scan runs; `failed`: the scan or a worker failed.
+fn leave_stalled(done: usize, total: Option<usize>, failed: bool, idle: Duration, failures: u64) -> ! {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetCurrentProcess() -> *mut std::ffi::c_void;
         fn TerminateProcess(process: *mut std::ffi::c_void, code: u32) -> i32;
     }
+    let of = total.map_or(String::new(), |total| format!(" of {total}"));
     print_status(format!(
         "stalled      no shader finished for {} s, the graphics driver does not answer: \
-         {done} of {total} are kept, the game makes the rest while playing (LARP_PREPARE_STALL_S)",
+         {done}{of} are kept, the game makes the rest while playing (LARP_PREPARE_STALL_S)",
         idle.as_secs()
     ));
+    if failed {
+        eprintln!("Shader preparation incomplete: the scan or a shader worker failed.");
+    }
     let code = match check_cache_writes(failures) {
-        Ok(()) => 0,
+        Ok(()) => u32::from(failed),
         Err(error) => {
             eprintln!("{error}");
             1
@@ -641,17 +665,19 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
             let limit = prepare_stall_limit();
             let mut clock = StallClock::new(Instant::now());
             let mut recovery = working_set::Recovery::from_env();
-            queue.report_status(PROGRESS_INTERVAL, print_status, || {
+            queue.report_status(PROGRESS_INTERVAL, print_status, |look| {
                 let (done, total) = {
                     let mut stats = lock(&stats);
                     stats.report(print_status);
                     (stats.done, stats.total)
                 };
-                if let (Some(limit), Some(total)) = (limit, total)
-                    && clock.stalled(done, Instant::now(), limit)
+                if let Some(limit) = limit
+                    && clock.stalled(done, look.active, Instant::now(), limit)
                 {
                     let failures = larp_gpu::shader_cache::store_failures().saturating_sub(failures_before);
-                    leave_stalled(done, total, clock.idle, failures);
+                    // The total is set before the queue closes, unless the scan failed.
+                    let failed = look.aborted || (look.closed && total.is_none());
+                    leave_stalled(done, total, failed, clock.idle, failures);
                 }
             }, || {
                 // The last admission sample may be stale after a long driver call.
@@ -665,7 +691,7 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
             let _worker = Close(&queue);
             let mut stubs = VertexStubs::default();
             while let Some((bytes, hash)) = queue.take(&slots) {
-                let size = bytes.capacity();
+                let working = Working(&queue, bytes.capacity());
                 let before = Instant::now();
                 let mut shader = d3d12x::warm_container(&bytes);
                 let shader_time = before.elapsed();
@@ -696,7 +722,7 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
                     pipeline_time = before.elapsed();
                 }
                 drop(bytes);
-                queue.finish(size);
+                drop(working);
                 let mut s = lock(&stats);
                 s.record(shader.as_ref().err().map(|why| (why.as_str(), hash)), check);
                 s.shader_time += shader_time;
@@ -841,14 +867,62 @@ mod tests {
         let limit = Duration::from_secs(10);
         let at = |s| start + Duration::from_secs(s);
         let mut clock = StallClock::new(start);
-        assert!(!clock.stalled(1, at(2), limit));
+        assert!(!clock.stalled(1, 1, at(2), limit));
         // One long gap is the PC asleep, not a stall.
-        assert!(!clock.stalled(1, at(9000), limit));
-        assert!(!clock.stalled(1, at(9004), limit));
-        assert!(!clock.stalled(2, at(9008), limit));
-        assert!(!clock.stalled(2, at(9012), limit));
-        assert!(!clock.stalled(2, at(9016), limit));
-        assert!(clock.stalled(2, at(9020), limit));
+        assert!(!clock.stalled(1, 1, at(9000), limit));
+        assert!(!clock.stalled(1, 1, at(9004), limit));
+        assert!(!clock.stalled(2, 1, at(9008), limit));
+        assert!(!clock.stalled(2, 1, at(9012), limit));
+        assert!(!clock.stalled(2, 1, at(9016), limit));
+        assert!(clock.stalled(2, 1, at(9020), limit));
+        // No worker has a shader: the scan waits for the disk.
+        for s in 0..20 {
+            assert!(!clock.stalled(2, 0, at(9024 + s * 4), limit));
+        }
+        assert!(!clock.stalled(2, 1, at(9104), limit));
+    }
+
+    #[test]
+    fn stuck_workers_are_looked_at_during_the_scan_and_after_a_panic() {
+        use std::sync::mpsc::channel;
+
+        for panics in [false, true] {
+            let queue = Queue::default();
+            for n in [1, 2] {
+                queue.push(vec![n], blake3::hash(&[n]), || 8, || {}).unwrap();
+            }
+            let stuck = queue.take(&|| (2, None)).unwrap();
+            if panics {
+                let failed = queue.take(&|| (2, None)).unwrap();
+                let worker = std::thread::scope(|scope| {
+                    scope
+                        .spawn(|| {
+                            let _worker = Close(&queue);
+                            let _working = Working(&queue, failed.0.capacity());
+                            panic!("synthetic failure");
+                        })
+                        .join()
+                });
+                assert!(worker.is_err());
+            }
+            let (tx, rx) = channel();
+            let look = std::thread::scope(|scope| {
+                let q = &queue;
+                scope.spawn(move || {
+                    q.report_status(Duration::from_millis(10), |_| {}, |look| {
+                        let _ = tx.send(look);
+                    }, || {});
+                });
+                let look = rx.recv_timeout(Duration::from_secs(3));
+                // Let the listener end before checking.
+                drop(Close(&queue));
+                lock(&queue.state).waiting.clear();
+                queue.finish(stuck.0.capacity());
+                look
+            })
+            .unwrap();
+            assert_eq!((look.active, look.closed, look.aborted), (1, panics, panics));
+        }
     }
 
     #[test]
@@ -892,7 +966,7 @@ mod tests {
         stats.total = Some(1);
         stats.report(&mut emit);
         drop(Close(&queue));
-        queue.report_status(PROGRESS_INTERVAL, |_| unreachable!(), || unreachable!(), || unreachable!());
+        queue.report_status(PROGRESS_INTERVAL, |_| unreachable!(), |_| unreachable!(), || unreachable!());
         stats.record(None, PipelineCheck::NotRequested);
         stats.report_completion(emit);
         assert_eq!(lines, ["PROGRESS 0/1", "PROGRESS 1/1"]);
@@ -920,7 +994,7 @@ mod tests {
             let (tx, rx) = channel();
             let (q, s) = (&queue, &stats);
             scope.spawn(move || {
-                q.report_status(Duration::from_millis(10), |_| unreachable!(), || {
+                q.report_status(Duration::from_millis(10), |_| unreachable!(), |_| {
                     lock(s).report(emit);
                     let _ = tx.send(());
                 }, || unreachable!());
@@ -972,7 +1046,7 @@ mod tests {
             let (q, s) = (&queue, &stats);
             scope.spawn(move || {
                 let mut ticks = 0;
-                q.report_status(Duration::from_millis(10), |_| unreachable!(), || {
+                q.report_status(Duration::from_millis(10), |_| unreachable!(), |_| {
                     ticks += 1;
                     if ticks == 3 {
                         // Let the worker publish 128 before this late tick reads stats.
@@ -1011,12 +1085,13 @@ mod tests {
             let (done_tx, done_rx) = channel();
             let q = &queue;
             scope.spawn(move || {
-                q.report_status(Duration::from_secs(30), |line| limit_tx.send(line).unwrap(), || {}, || unreachable!());
+                q.report_status(Duration::from_secs(30), |line| limit_tx.send(line).unwrap(), |_| {}, || unreachable!());
                 let _ = done_tx.send(());
             });
             let limit = limit_rx.recv_timeout(timeout);
             let worker = scope.spawn(|| {
                 let _worker = Close(&queue);
+                let _working = Working(&queue, job.capacity());
                 panic!("synthetic failure before finish");
             });
             let panicked = worker.join().is_err();
@@ -1050,7 +1125,7 @@ mod tests {
             let (tx, rx) = channel();
             std::thread::scope(|scope| {
                 scope.spawn(|| {
-                    queue.report_status(interval, |_| {}, || {}, || {
+                    queue.report_status(interval, |_| {}, |_| {}, || {
                         let _ = tx.send(queue.state.try_lock().is_ok());
                     });
                 });
@@ -1080,7 +1155,7 @@ mod tests {
         let phase = AtomicUsize::new(0);
         let (tx, rx) = channel();
         std::thread::scope(|scope| {
-            scope.spawn(|| queue.report_status(PROGRESS_INTERVAL, |line| tx.send(line).unwrap(), || {}, || {}));
+            scope.spawn(|| queue.report_status(PROGRESS_INTERVAL, |line| tx.send(line).unwrap(), |_| {}, || {}));
             let last = scope.spawn(|| {
                 let _worker = Close(&queue);
                 queue.take(&|| match phase.load(Ordering::Acquire) {

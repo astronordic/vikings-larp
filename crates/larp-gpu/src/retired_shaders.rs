@@ -32,4 +32,9 @@ const RETIRED: &[&str] = &[
     // (root_dwords=65), causing whole vehicle windows/taillights to blank at
     // view-angle thresholds. Retiring restores the native Wave32 translation.
     "5630e9f88a7bf24d.pixel",
+    // Deferred lighting with reflection probes: G-buffer and exposure values
+    // go through `uint` variables without `asuint`, so fractions become 0 and
+    // lit tiles come out black or dark. A corrected source was never compared
+    // with the title's program, so the translation runs.
+    "7e39ed4b99383eeb.pixel",
 ];

@@ -3404,6 +3404,12 @@ fn s3_upgrade_alias_pool_desc(d: &mut ResourceDesc, at: usize) -> bool {
     true
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many committed textures the host has no memory for from now on.
+    static REFUSE_COMMITTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// A host texture like the title's: same description, in GPU memory,
 /// without the console's layout and flags. With the formats outside its
 /// family it is castable to (`crate::formatviews::casts_for`; `title`: the
@@ -3626,6 +3632,11 @@ fn host_texture(
             pooled.set(true);
             return Ok(Some(t));
         }
+        #[cfg(test)]
+        if REFUSE_COMMITTED.get() > 0 {
+            REFUSE_COMMITTED.set(REFUSE_COMMITTED.get() - 1);
+            return Err(windows::Win32::Foundation::E_OUTOFMEMORY.into());
+        }
         let _zone = larp_tracy::zone!("host texture: CreateCommittedResource3");
         let started = std::time::Instant::now();
         // SAFETY: a description of the host's layout, a clear value of the
@@ -3646,7 +3657,12 @@ fn host_texture(
         note_slow_creation(started.elapsed(), desc1_arg, heap_flags.get());
         made.map(|()| texture)
     };
-    let mut made = make(&desc1_use, &plain_use, clear_use.as_ref(), use_pool, &casts);
+    // Out of memory: once more after the layer gave back what it can spare,
+    // for a refusal here is kept for the object's life ([`make_hosted`]).
+    let bytes = footprint(desc).map_or(0, |f| f.size);
+    let mut made = crate::cardmem::commit::retry_d3d12_oom("title texture", bytes, || {
+        make(&desc1_use, &plain_use, clear_use.as_ref(), use_pool, &casts)
+    });
     // A host that refuses a texture not resident makes it resident, as before.
     if heap_flags.get() != D3D12_HEAP_FLAG_NONE && !matches!(made, Ok(Some(_))) {
         heap_flags.set(D3D12_HEAP_FLAG_NONE);
@@ -5693,6 +5709,22 @@ mod lookup_tests {
             assert!(twin_plane_resource(this).is_none());
             assert!(texture.host.made.get().is_none());
         }
+    }
+
+    #[test]
+    fn a_texture_refused_for_a_moment_gets_its_host_copy() {
+        if crate::host::host().is_none() {
+            eprintln!("skipped: no host GPU here");
+            return;
+        }
+        let mut data = [0u8; 16];
+        // A render target: made resident at once, by one creation.
+        let mut texture = addressed_resource(3, 1, &mut data);
+        texture.desc.format = 28;
+        REFUSE_COMMITTED.set(1);
+        assert!(hosted(&texture).is_some(), "refused for good");
+        assert_eq!(REFUSE_COMMITTED.take(), 0);
+        assert!(!texture.host.refused.load(std::sync::atomic::Ordering::Relaxed));
     }
 
     #[test]

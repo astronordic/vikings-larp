@@ -7,7 +7,7 @@ compiled into them (apps/larp/build.rs, launcher/src-tauri/build.rs). The launch
 itself only when VIKINGS_LARP_UPDATE_REPO (owner/name on GitHub) is set for the build. Before and after zipping,
 the script checks that both executables carry that ID, so an executable left over from an
 earlier build or another target folder can never be packaged. It also refuses a dirty checkout
-or versions that disagree between the launcher manifests and CHANGELOG.md.
+or versions that disagree between the manifests and CHANGELOG.md.
 .PARAMETER TargetDir
 Cargo output directory. Defaults to CARGO_TARGET_DIR, then the checkout's target directory.
 The launcher is built into <TargetDir>\launcher.
@@ -217,6 +217,8 @@ if (-not $AllowDirty) {
 # One version everywhere: the launcher reads its own to offer updates.
 $version = Get-LauncherVersion (Join-Path $launcherDir 'src-tauri\Cargo.toml')
 $versions = [ordered]@{
+    # vikings-larp.exe prints this one. Its lock file is checked by --locked.
+    'Cargo.toml' = ([regex]::Match((Get-Content -Raw -LiteralPath (Join-Path $repo 'Cargo.toml')), '(?ms)^\[workspace\.package\][^\[]*?^version\s*=\s*"([^"]+)"')).Groups[1].Value
     'launcher/src-tauri/Cargo.toml' = $version
     'launcher/src-tauri/Cargo.lock' = Get-LauncherVersion (Join-Path $launcherDir 'src-tauri\Cargo.lock')
     'launcher/src-tauri/tauri.conf.json' = (Get-Content -Raw -LiteralPath (Join-Path $launcherDir 'src-tauri\tauri.conf.json') | ConvertFrom-Json).version
@@ -430,7 +432,7 @@ $makensis = if (-not $SkipInstaller) { Find-Makensis } else { $null }
 $rootFiles = @('vikings-larp.exe', 'vikings-larp-launcher.exe', 'LICENSE', 'ATTRIBUTION.md', 'README.md', 'CHANGELOG.md')
 $subfolders = @{
     'scripts' = '^get-runtimes\.ps1$'
-    'licenses' = '^(D3D12MA-(LICENSE|NOTICES)|VI-Ultrawide-CREDITS|(AMD|NIS|Opus|libdeflate|Unbounded|Archivo|Yellowtail)-LICENSE)\.txt$'
+    'licenses' = '^(THIRD-PARTY|D3D12MA-(LICENSE|NOTICES)|VI-Ultrawide-CREDITS|(AMD|NIS|Opus|libdeflate|Unbounded|Archivo|Yellowtail)-LICENSE)\.txt$'
     'shader-replace' = '^[0-9a-f]{16}\.(compute|pixel|vertex|mesh)\.(dxil|views|interface|cbvs|srvs|tsrvs|tuavs)$'
 }
 $copies = [ordered]@{
@@ -439,6 +441,8 @@ $copies = [ordered]@{
     'README.md' = 'README.md'
     'CHANGELOG.md' = 'CHANGELOG.md'
     'scripts/get-runtimes.ps1' = 'scripts\get-runtimes.ps1'
+    # Written by scripts\third-party-licenses.py after a change of dependencies.
+    'licenses/THIRD-PARTY.txt' = 'licenses\THIRD-PARTY.txt'
     'licenses/D3D12MA-LICENSE.txt' = 'crates\larp-gpu\d3d12ma\LICENSE.txt'
     'licenses/D3D12MA-NOTICES.txt' = 'crates\larp-gpu\d3d12ma\NOTICES.txt'
     'licenses/VI-Ultrawide-CREDITS.txt' = 'crates\larp-ultrawide\CREDITS.txt'

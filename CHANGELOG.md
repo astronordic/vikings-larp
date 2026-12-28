@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.2.1 (2026-12-28)
+
+**A few shaders are prepared once more** because they were corrected, and the list of prepared pipelines is made anew. The first start takes a little longer.
+
+- **Max Ray Tracing needs a card with more than 10 GB.** On smaller cards the game keeps its own ray tracing and denoisers, even with the option on: without Ray Reconstruction the reflections were raw noise. While it is on, Ray Reconstruction stays on until the next start.
+- **Picture:** lit surfaces no longer lose fractions of their colour, fog and cloud light goes to the right textures, and there are fewer wrong pixels in ray-traced reflections and decals. Ray Reconstruction no longer gets the camera's position with the wrong sign.
+- **The picture no longer freezes when DLSS is refused for a moment.** Sharpening comes back too after a moment without memory. CAS leaves no white dots in HDR, and changing the upscaler in F10 also changes the texture sharpness.
+- **RTX 40 with 3x or 4x frame generation:** less input lag. The first generated frame after Alt+Tab is cleaner.
+- **A rare crash and outdated textures or objects** after the game rearranged its memory are fixed.
+- **Fewer things missing after memory ran out for a moment:** textures, objects and effects are asked for again instead of staying blurred, old or absent.
+- **Cards with 14 GB or more:** textures no longer stop loading while more than 2 GB of the game's texture memory is free. The limit that prevents it was never applied.
+- **No hitch when a black screen ends,** and preparing shaders no longer hangs for good when the graphics driver stops answering.
+- **Ultrawide:** the pause map is no longer stretched.
+- **Saves:** a save in progress is finished when the game aborts. A slot with only damaged saves can be used again, and the damaged files are kept beside it.
+- **Controllers:** with two PlayStation controllers the one you press plays, a controller gets its light, triggers and vibration back after a failed transfer, lights set by the game also work through SDL, and changing the light no longer causes hitches.
+- **Mouse and keyboard:** mouse buttons swapped in Windows work, the right letter is stored on AZERTY and QWERTZ keyboards, and mouse sensitivity can be typed in.
+- **Controls changed in F10 stay.** The launcher reads the file the game writes and changes only what you change there.
+- **A failed save import leaves your saves in place,** and an interrupted update of a game in another folder is recovered.
+- **The administrator prompt no longer comes back at every Play** when its password belongs to another Windows account. The launcher says when the prompt was refused, and PC Setup no longer says that the shader heap is at 512 MB when only the driver's cache settings are missing.
+- **Launcher:** many missing translations, texts that describe what an option does, numbers and dates in your language, tabs that work with the keyboard, and shared reports that hide every user name.
+- A damaged mod no longer stops the start behind a Windows error box.
+- The package holds the licences of all its libraries.
+- `LARP_AB` says in the log when a switch it compares never changes. `LARP_FRAME_CAP`, which capped nothing, is gone. `LARP_STATIC_SAMPLER_BIAS` works.
+
 ## v0.2.0 (2026-12-27)
 
 **Your shaders are prepared once more:** the shader translator changed. The first start takes longer, later starts are fast again.

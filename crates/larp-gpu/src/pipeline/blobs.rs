@@ -858,6 +858,35 @@ impl Attempt<'_> {
     }
 }
 
+/// The waits between the tries of a creation the host has no memory for.
+const MEMORY_WAITS: [Duration; 3] = [Duration::from_millis(100), Duration::from_millis(400), Duration::from_secs(1)];
+
+fn no_memory(e: &windows::core::Error) -> bool {
+    crate::cardmem::commit::is_oom_hresult(e.code())
+}
+
+/// What `create` makes, tried again after each of [`MEMORY_WAITS`] while the
+/// host has no memory for it. A failure returned from here is the pipeline's
+/// for the whole run, and a shortage passes: the other workers' compiles end.
+fn with_memory<T>(
+    create: impl Fn() -> windows::core::Result<T>,
+    wait: impl Fn(Duration),
+) -> windows::core::Result<T> {
+    for pause in MEMORY_WAITS {
+        match create() {
+            Err(e) if no_memory(&e) => {
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| {
+                    tracing::warn!(error = %e, "pipeline blobs: no memory for a pipeline, tried again shortly (said once)");
+                });
+                wait(pause);
+            }
+            made => return made,
+        }
+    }
+    create()
+}
+
 /// The pipeline named `name`, of `kind`: by `create` with its cached blob
 /// if there is one, else (or if the host refuses it) by a fresh attempt,
 /// its blob then queued for the writer. Returned once made; queuing waits
@@ -891,9 +920,11 @@ pub(super) fn pipeline(
             let created = Instant::now();
             let made = {
                 let _call = call("load", name);
-                create(Attempt { cached: Some(&blob) })
+                with_memory(|| create(Attempt { cached: Some(&blob) }), std::thread::sleep)
             };
             match made {
+                // Nothing against the blob: it stays for the next ask or run.
+                Err(e) if no_memory(&e) => return Err(e),
                 Ok(pso) => {
                     COUNTS.with_blob[kind].add(created.elapsed());
                     COUNTS.blob_bytes[kind].fetch_add(blob.len() as u64, Relaxed);
@@ -951,7 +982,7 @@ pub(super) fn pipeline(
     let created = Instant::now();
     let pso = {
         let _call = call("make", name);
-        create(Attempt { cached: None })?
+        with_memory(|| create(Attempt { cached: None }), std::thread::sleep)?
     };
     COUNTS.without[kind].add(created.elapsed());
     MADE.fetch_add(1, Relaxed);
@@ -1574,6 +1605,27 @@ pub(crate) fn report() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_creation_with_no_memory_is_tried_again_and_any_other_failure_is_not() {
+        use std::cell::{Cell, RefCell};
+        use windows::Win32::Foundation::{E_INVALIDARG, E_OUTOFMEMORY};
+        let run = |fail: u32, code: windows::core::HRESULT| {
+            let (tries, waits) = (Cell::new(0), RefCell::new(Vec::new()));
+            let made = with_memory(
+                || {
+                    tries.set(tries.get() + 1);
+                    if tries.get() <= fail { Err(code.into()) } else { Ok(()) }
+                },
+                |d| waits.borrow_mut().push(d),
+            );
+            (made.map_err(|e| e.code()), tries.get(), waits.into_inner())
+        };
+        assert_eq!(run(0, E_OUTOFMEMORY), (Ok(()), 1, vec![]));
+        assert_eq!(run(2, E_OUTOFMEMORY), (Ok(()), 3, MEMORY_WAITS[..2].to_vec()));
+        assert_eq!(run(9, E_OUTOFMEMORY), (Err(E_OUTOFMEMORY), 4, MEMORY_WAITS.to_vec()));
+        assert_eq!(run(1, E_INVALIDARG), (Err(E_INVALIDARG), 1, vec![]));
+    }
 
     #[test]
     fn idle_loads_never_compile_on_miss_damage_refusal_or_demand() {

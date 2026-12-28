@@ -1446,20 +1446,15 @@ pub fn stream_pager(blake3_hex: &str, base: usize, budget: Option<u64>) -> Resul
 /// `0x20CF700(free_bytes)` as it was.
 static MIP_JOB_ALLOC_ORIG: AtomicUsize = AtomicUsize::new(0);
 
-/// `LARP_STREAM_POOL_12G` (default on): whether the clamp goes in.
-fn stream_pool_12g_requested(raw: Option<&str>) -> bool {
-    !raw.map(str::trim).is_some_and(|v| ["0", "off", "false", "no"].iter().any(|o| v.eq_ignore_ascii_case(o)))
-}
-
 /// In place of `0x20CF700(free_bytes)`: the function, with `free_bytes`
 /// clamped to `0x7FFF` whole 64 KiB pages once the pager has unlocked the
-/// stream pool (`larp_core::phase::stream_pool_unlock_applied`), so the
+/// stream pool (`larp_gpu::pager::stream_pool_unlock_applied`), so the
 /// `shl eax, 0x10; movsxd rcx, eax` at `0x43C513D` can never go negative.
 /// Until then the title's argument passes untouched; the other three
 /// registers always do.
 extern "system" fn mip_job_alloc_clamped(free_bytes: u64, rdx: u64, r8: u64, r9: u64) -> usize {
-    let arg0 = if larp_core::phase::stream_pool_unlock_applied() {
-        larp_core::phase::clamp_mip_job_free_bytes(free_bytes as i64)
+    let arg0 = if larp_gpu::pager::stream_pool_unlock_applied() {
+        larp_gpu::pager::clamp_mip_job_free_bytes(free_bytes as i64)
     } else {
         free_bytes
     };
@@ -1472,14 +1467,9 @@ extern "system" fn mip_job_alloc_clamped(free_bytes: u64, rdx: u64, r8: u64, r9:
 /// Places the `0x20CF700` clamp (larp-more-better v0.6.3) after the pager's
 /// replacements: entry bytes compared first, and the result published either
 /// way, so the pager refuses its unlock when the clamp is missing.
-fn set_mip_clamp(installed: bool) {
-    larp_core::phase::set_mip_clamp_installed(installed);
-    larp_gpu::pager::set_mip_clamp_installed(installed);
-}
-
 fn mip_job_clamp(p: &larp_game::hooks::StreamPager, base: usize) {
-    if !stream_pool_12g_requested(std::env::var("LARP_STREAM_POOL_12G").ok().as_deref()) {
-        set_mip_clamp(false);
+    if !larp_gpu::pager::stream_pool_12g_enabled() {
+        larp_gpu::pager::set_mip_clamp_installed(false);
         return;
     }
     let f = p.mip_job_alloc;
@@ -1491,7 +1481,7 @@ fn mip_job_clamp(p: &larp_game::hooks::StreamPager, base: usize) {
              stream pool keeps the title's budget (LARP_STREAM_POOL_12G)",
             f.rva
         );
-        set_mip_clamp(false);
+        larp_gpu::pager::set_mip_clamp_installed(false);
         return;
     }
     // SAFETY: exact image hash and entry bytes compared above; no title code runs yet.
@@ -1499,11 +1489,11 @@ fn mip_job_clamp(p: &larp_game::hooks::StreamPager, base: usize) {
         larp_loader::detour(base + f.rva, f.entry, f.rip_relative, mip_job_alloc_clamped as *const () as usize, &MIP_JOB_ALLOC_ORIG)
     } {
         Ok(()) => {
-            set_mip_clamp(true);
+            larp_gpu::pager::set_mip_clamp_installed(true);
             tracing::info!("hook: mip_job_alloc at title+{:#x} detoured with the 0x7FFF free-page clamp (LARP_STREAM_POOL_12G)", f.rva);
         }
         Err(e) => {
-            set_mip_clamp(false);
+            larp_gpu::pager::set_mip_clamp_installed(false);
             tracing::warn!("hook: mip_job_alloc at title+{:#x} not detoured ({e}); the stream pool keeps the title's budget", f.rva);
         }
     }
@@ -4572,11 +4562,10 @@ mod table_state_tests {
 
     #[test]
     fn every_wave6i_switch_is_default_on_with_the_usual_opt_outs() {
-        let switches: [fn(Option<&str>) -> bool; 5] = [
+        let switches: [fn(Option<&str>) -> bool; 4] = [
             ttas_spinfix_requested,
             job_futex_requested,
             range_patch_requested,
-            stream_pool_12g_requested,
             crate::thread_policy::parse_default_on,
         ];
         for switch in switches {
@@ -5171,15 +5160,17 @@ mod table_state_tests {
         let seen = || SEEN.each_ref().map(|s| s.load(Ordering::SeqCst));
         MIP_JOB_ALLOC_ORIG.store(original as *const () as usize, Ordering::Release);
         let huge = 6u64 << 30;
-        assert!(!larp_core::phase::stream_pool_unlock_applied());
         assert_eq!(mip_job_alloc_clamped(huge, 1, 2, 3), 0x77);
         assert_eq!(seen(), [huge, 1, 2, 3], "untouched before the unlock");
-        larp_core::phase::set_stream_pool_unlock_applied(true);
+        // The pager's own unlock, on a pool of the test's: what a card of 14 GB or more gets.
+        let mut budget = 3u64 << 30;
+        // SAFETY: the test's budget; no category budgets.
+        unsafe { larp_gpu::pager::raise_stream_pool(&raw mut budget as usize, 0, 3 << 30, 8 << 30) };
+        assert_eq!(budget, 8 << 30);
         assert_eq!(mip_job_alloc_clamped(huge, 4, 5, 6), 0x77);
         assert_eq!(seen(), [0x7FFF << 16, 4, 5, 6], "clamped, the rest untouched");
         assert_eq!(mip_job_alloc_clamped(0x2_0000, 7, 8, 9), 0x77);
         assert_eq!(seen()[0], 0x2_0000, "small values pass");
-        larp_core::phase::set_stream_pool_unlock_applied(false);
         MIP_JOB_ALLOC_ORIG.store(0, Ordering::Release);
     }
 }

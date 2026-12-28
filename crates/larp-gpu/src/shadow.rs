@@ -3717,12 +3717,14 @@ impl Shadow {
         // lookup); what these shaders write stays in this copy.
         if let Some(object) = &self.uploaded {
             object.leave(crate::bufobj::Leave::ShaderWrites);
+            disown(self);
             list.hold_copy(self);
             return;
         }
         // Memory the GPU owns: what shaders write stays in the copy; of a
         // readback object it is copied back behind the submission.
         if self.owned {
+            disown(self);
             if self.pieces {
                 crate::pieces::gpu_written(address, len);
             }
@@ -6100,9 +6102,10 @@ fn owned_upload(shadow: &Arc<Shadow>, why: Upload) {
             Err(want) => {
                 drop(sends);
                 drop(made.take());
-                match want.make_for_close() {
+                match make_for_close(want) {
                     Some(m) => made = Some(m),
                     None => {
+                        owe(shadow, why);
                         no_upload(shadow);
                         return;
                     }
@@ -6110,6 +6113,80 @@ fn owned_upload(shadow: &Arc<Shadow>, why: Upload) {
             }
         }
     }
+}
+
+/// Copies in the table whose bytes found no upload memory at a lock's close:
+/// they go up at a later frame ([`send_owed`]).
+static OWED: Mutex<Vec<std::sync::Weak<Shadow>>> = Mutex::new(Vec::new());
+/// Whether [`OWED`] holds any (asked at every frame).
+static OWING: AtomicBool = AtomicBool::new(false);
+
+/// Frames between two tries of [`send_owed`]: each asks Windows for memory.
+const OWED_PAUSE: u64 = 30;
+
+/// Notes the copy `shadow` in [`OWED`]. Not a readback object's: the card may
+/// write its copy before the bytes could go up, and they would replace that.
+fn owe(shadow: &Arc<Shadow>, why: Upload) {
+    if matches!(why, Upload::Readback) {
+        return;
+    }
+    let mut owed = OWED.lock().unwrap_or_else(|e| e.into_inner());
+    if !owed.iter().any(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(shadow))) {
+        owed.push(Arc::downgrade(shadow));
+    }
+    OWING.store(true, Ordering::Release);
+}
+
+/// Gives up what is owed to `shadow`: shaders write the copy now, and the
+/// title's whole bytes sent later would replace what they wrote.
+fn disown(shadow: &Shadow) {
+    if OWING.load(Ordering::Acquire) {
+        let mut owed = OWED.lock().unwrap_or_else(|e| e.into_inner());
+        owed.retain(|w| !std::ptr::eq(w.as_ptr(), shadow));
+    }
+}
+
+/// Once per frame (`frame`): what [`OWED`] holds goes up from title memory as
+/// it is now, until one finds no memory again. A close since then sent bytes
+/// as new, and these again do no harm. A copy that left the table is dropped.
+pub(crate) fn send_owed(frame: u64) {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    if !OWING.load(Ordering::Acquire) || frame < NEXT.load(Ordering::Relaxed) {
+        return;
+    }
+    let owed = {
+        let mut owed = OWED.lock().unwrap_or_else(|e| e.into_inner());
+        OWING.store(false, Ordering::Release);
+        std::mem::take(&mut *owed)
+    };
+    let mut owed = owed.into_iter();
+    for copy in owed.by_ref() {
+        let Some(shadow) = copy.upgrade() else { continue };
+        let start = shadow.start;
+        let there = buffers()
+            .range((start, 0)..=(start, usize::MAX))
+            .any(|(_, e)| e.shadow.as_ref().is_some_and(|s| Arc::ptr_eq(s, &shadow)));
+        if there {
+            owned_upload(&shadow, Upload::Written);
+        }
+        if OWING.load(Ordering::Acquire) {
+            break;
+        }
+    }
+    let mut rest: Vec<_> = owed.collect();
+    if OWING.load(Ordering::Acquire) {
+        NEXT.store(frame + OWED_PAUSE, Ordering::Relaxed);
+        OWED.lock().unwrap_or_else(|e| e.into_inner()).append(&mut rest);
+    }
+}
+
+/// Upload memory for a close's upload, made with no lock held.
+fn make_for_close(want: crate::staging::Want) -> Option<crate::staging::Made> {
+    #[cfg(test)]
+    if first_upload_tests::refuse_close() {
+        return None;
+    }
+    want.make_for_close()
 }
 
 /// No upload memory could be made for the copy `shadow`'s upload: its bytes

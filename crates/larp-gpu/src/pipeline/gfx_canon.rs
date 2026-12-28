@@ -125,8 +125,10 @@ fn try_map(up: &HostShader, ps: Option<&HostShader>, stores: bool) -> Result<Lay
 
 /// Supply host::root_signature with the original flags and device. On None
 /// continue with the original signature and unmodified stage bindings.
+/// `world`: the pipeline fills the G-buffer (`super::samplers::given`).
 pub(crate) fn try_create<T>(
     bound: &mut [Stage],
+    world: bool,
     create: impl FnOnce(&[D3D12_ROOT_PARAMETER1], &[D3D12_STATIC_SAMPLER_DESC]) -> Option<T>,
 ) -> Option<T> {
     if !unified_root() || bound.iter().any(|s| s.translated().replaced) {
@@ -138,7 +140,15 @@ pub(crate) fn try_create<T>(
         _ => return None,
     };
     let stores = up.translated().stores || bound.get(1).is_some_and(|s| s.translated().stores);
-    let root = match try_map(&up.translated().host, ps, stores) {
+    let mapped = try_map(&up.translated().host, ps, stores).and_then(|mut root| {
+        if let Some(ps) = ps
+            && let std::borrow::Cow::Owned(own) = super::samplers::given(&ps.static_samplers, world)
+        {
+            root.pixel_samplers(&own)?;
+        }
+        Ok(root)
+    });
+    let root = match mapped {
         Ok(root) => root,
         Err(reason) => {
             COUNTERS.refused(reason);
@@ -351,6 +361,29 @@ mod tests {
             }
             create(check_compute(&cs).unwrap());
         }
+    }
+
+    #[test]
+    fn pixel_samplers_given_to_the_root_replace_the_stage_s_own() {
+        let plain = StaticSampler {
+            filter: 0x55,
+            address: [1; 3],
+            mip_lod_bias: 0.0,
+            max_anisotropy: 4,
+            comparison: 1,
+            border: 0,
+            min_lod: 0.0,
+            max_lod: 12.0,
+        };
+        let sharper = StaticSampler { mip_lod_bias: -0.5, max_anisotropy: 16, ..plain };
+        let mut up = shader(HwStage::Vs, 4);
+        up.static_samplers = vec![plain];
+        let mut ps = shader(HwStage::Ps, 4);
+        ps.static_samplers = vec![plain, plain];
+        let mut root = try_map(&up, Some(&ps), false).unwrap();
+        root.pixel_samplers(&[sharper, plain]).unwrap();
+        ps.static_samplers = vec![sharper, plain];
+        assert_eq!(root.serialize(), try_map(&up, Some(&ps), false).unwrap().serialize());
     }
 
     #[test]

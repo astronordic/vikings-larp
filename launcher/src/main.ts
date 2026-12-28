@@ -5,7 +5,8 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { open, save } from '@tauri-apps/plugin-dialog'
 import cinemaStageUrl from './assets/cinema-stage.jpg'
 import { initLiquidGlass } from './liquid-glass'
-import { LAUNCHER_LANGUAGES, getLanguagePreference, readLanguagePreference, setLanguage, translateString, watchDom } from './i18n'
+import { keyToken, placeKey } from './keys'
+import { LAUNCHER_LANGUAGES, getLanguagePreference, readLanguagePreference, setLanguage, translateError, translateString, watchDom } from './i18n'
 import { playSignatureSplash } from './splash'
 import {
   advancedEngineFields,
@@ -21,6 +22,7 @@ import {
   icons,
   isBinarySwitchDef,
   keybindGroups,
+  singleKeyActions,
   launchFields,
   pathFields,
   postfxFields,
@@ -194,8 +196,10 @@ let untestedOpen = false
 let paletteOpen = false
 let tokensOpen = false
 let colorSaveTimer: number | undefined
-let copyFeedbackTimer: number | undefined
 let bindingsState: Bindings | undefined
+/** What the file held when it was last read or written: a save writes only what differs from it. */
+let bindingsBase: Bindings | undefined
+let bindingsQueue: Promise<void> = Promise.resolve()
 let bindingsPath = ''
 let bindingsExists = false
 let bindingsLoading = false
@@ -232,9 +236,17 @@ function baseName(path: string): string {
   return clean.split(/[\\/]/).pop() || clean
 }
 
+/** The language on screen, with the digits the rest of the page has. */
+const locale = (): string => `${document.documentElement.lang || 'en'}-u-nu-latn`
+
+/** A number with at most one decimal, or always one. */
+function formatNumber(value: number, decimals = 0): string {
+  return value.toLocaleString(locale(), { minimumFractionDigits: decimals, maximumFractionDigits: 1 })
+}
+
 function formatBytes(bytes: number): string {
-  if (bytes >= 1024 ** 3) return (bytes / 1024 ** 3).toFixed(1).replace(/\.0$/, '') + ' GiB'
-  if (bytes >= 1024 ** 2) return (bytes / 1024 ** 2).toFixed(1).replace(/\.0$/, '') + ' MiB'
+  if (bytes >= 1024 ** 3) return formatNumber(bytes / 1024 ** 3) + ' GiB'
+  if (bytes >= 1024 ** 2) return formatNumber(bytes / 1024 ** 2) + ' MiB'
   if (bytes >= 1024) return Math.round(bytes / 1024) + ' KiB'
   return bytes + ' B'
 }
@@ -373,7 +385,7 @@ function refineFailureNotice(raw: string): { text: string; actions: NoticeAction
       return {
         text: `Windows ran out of virtual memory / pagefile (os error 1455): ${translateString(pf.detail)} Click below to set your pagefile to System Managed, then restart Windows.`,
         actions: [
-          { label: 'Set Pagefile to System Managed', action: 'setup-apply-all', primary: true },
+          { label: 'Set Pagefile to System Managed', action: 'setup-fix-pagefile', primary: true },
           { label: 'Open PC Setup', action: 'notice-open-setup' },
           { label: 'Open Logs Folder', action: 'open-logs' },
         ],
@@ -428,7 +440,7 @@ function refineFailureNotice(raw: string): { text: string; actions: NoticeAction
     }
     tips.push('close browsers and overlays (Discord, GeForce Experience, RivaTuner)')
 
-    const nextStep = tips.length > 0 ? `To reduce GPU memory pressure: ${tips.map(translateString).join('; ')}.` : ''
+    const nextStep = tips.length > 0 ? translateString(`To reduce GPU memory pressure: ${tips.map(translateString).join('; ')}.`) : ''
     return {
       text: `${prefix}: your PC Setup checks already pass. ${nextStep} If it keeps happening, share your logs from Open Logs Folder.`,
       actions: [
@@ -456,7 +468,7 @@ function renderNotice(): void {
         .map(a => `<button type="button" class="btn sm${a.primary ? ' primary' : ''}" data-action="${esc(a.action)}"><span>${esc(a.label)}</span></button>`)
         .join('')}</div>`
     : ''
-  host.innerHTML = `<div class="notice-body"><span>${esc(notice.text)}</span>${actionsHtml}</div>
+  host.innerHTML = `<div class="notice-body"><span>${esc(notice.error ? translateError(notice.text) : notice.text)}</span>${actionsHtml}</div>
     <button type="button" class="notice-close" data-action="dismiss-notice" aria-label="Dismiss notice">${icons.close}</button>`
 }
 
@@ -572,7 +584,7 @@ function saveTitleSetting(key: string, nextValue: string, label?: string, deboun
 
   const readable = label ?? definitions.get(key)?.label ?? key
   const valLabel = nextValue === 'default' ? 'Auto' : formatChoiceLabel(nextValue)
-  const flashMsg = `${readable}: ${valLabel}`
+  const flashMsg = `${translateString(readable)}: ${translateString(valLabel)}`
 
   if (debounceMs > 0) {
     window.clearTimeout(settingFlushTimer)
@@ -706,7 +718,7 @@ function getTopbarSubtitle(): string {
     case 'Mods':
       return 'Add, order and switch off the mods loaded with the game.'
     case 'Console':
-      return `${logLines.length.toLocaleString()} lines captured`
+      return `${formatNumber(logLines.length)} lines captured`
   }
 }
 
@@ -760,7 +772,7 @@ function updatePaletteTrigger(): void {
 
 function updateChrome(): void {
   el('app-frame')?.setAttribute('data-tab', tab)
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-tab]')) {
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.top-tabs [data-tab]')) {
     const selected = btn.dataset.tab === tab
     btn.setAttribute('aria-selected', String(selected))
     btn.tabIndex = selected ? 0 : -1
@@ -859,7 +871,7 @@ function updateChrome(): void {
   for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-action="install-dlss-fg"]')) {
     btn.disabled = isBusyProcess() || runtimeBusy || updateInstalling || !config.paths.larpExe
   }
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('.share-settings button, .ps5-pill, .ps5-undo')) {
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.share-settings button, .ps5-pill, .ps5-undo, [data-seg-key="console"], [data-revert-key="console"]')) {
     btn.disabled = presetDisabled()
   }
 }
@@ -1008,10 +1020,10 @@ function updateHeroLiveReadout(): void {
     elapsedEl.textContent = telemetry.startedAt ? formatDuration(Date.now() - telemetry.startedAt) : '00:00'
   }
   if (fpsEl) {
-    fpsEl.innerHTML = telemetry.fps != null ? `${telemetry.fps.toFixed(1)}<small>fps</small>` : '—'
+    fpsEl.innerHTML = telemetry.fps != null ? `${formatNumber(telemetry.fps, 1)}<small>fps</small>` : '—'
   }
   if (msEl) {
-    msEl.innerHTML = telemetry.frameMs != null ? `${telemetry.frameMs.toFixed(1)}<small>ms</small>` : '—'
+    msEl.innerHTML = telemetry.frameMs != null ? `${formatNumber(telemetry.frameMs, 1)}<small>ms</small>` : '—'
   }
 }
 
@@ -1039,7 +1051,7 @@ function updateShaderDrawer(): void {
 
   if (msgEl) {
     if (hasDeterminate) {
-      msgEl.textContent = `Translating shaders · ${done.toLocaleString()} / ${total.toLocaleString()}`
+      msgEl.textContent = `Translating shaders · ${formatNumber(done)} / ${formatNumber(total)}`
     } else if (!process.message || /^preparing shaders$/i.test(process.message.trim()) || /^starting/i.test(process.message.trim())) {
       msgEl.textContent = 'Scanning game shader archives (~1–2 min on first pass)…'
     } else {
@@ -1056,10 +1068,10 @@ function updateShaderDrawer(): void {
 
   if (cTrans) {
     cTrans.textContent =
-      done != null && total != null ? `${done.toLocaleString()} / ${total.toLocaleString()}` : done != null ? done.toLocaleString() : '—'
+      done != null && total != null ? `${formatNumber(done)} / ${formatNumber(total)}` : done != null ? formatNumber(done) : '—'
   }
-  if (cCached) cCached.textContent = shaderStats.cached != null ? shaderStats.cached.toLocaleString() : '—'
-  if (cPipes) cPipes.textContent = shaderStats.pipelines != null ? shaderStats.pipelines.toLocaleString() : '—'
+  if (cCached) cCached.textContent = shaderStats.cached != null ? formatNumber(shaderStats.cached) : '—'
+  if (cPipes) cPipes.textContent = shaderStats.pipelines != null ? formatNumber(shaderStats.pipelines) : '—'
   if (cElapsed) {
     cElapsed.textContent = telemetry.startedAt ? formatDuration(Date.now() - telemetry.startedAt) : '00:00'
   }
@@ -1192,7 +1204,7 @@ function renderQuickGraphicsInner(): string {
         renderSegmentedHtml('option', 'console', config.launch.console, [
           { value: 'series-s', label: 'Series S' },
           { value: 'series-x', label: 'Series X' },
-        ]) + renderPs5ProPill(),
+        ], presetDisabled()) + renderPs5ProPill(),
       )}
       ${row('Resolution', 'Size of the game window.', renderResolutionSelectHtml('quick-resolution'))}
       ${row(
@@ -1487,7 +1499,7 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
       field.key,
       String(val),
       field.choices.map(([v, l]) => ({ value: v, label: l })),
-      dim.disabled,
+      dim.disabled || (field.key === 'console' && presetDisabled()),
     )
     if (field.key === 'console') controlHtml = `<div class="console-pair">${controlHtml}${renderPs5ProPill()}</div>`
   } else if (field.control === 'select' && field.choices) {
@@ -1653,7 +1665,6 @@ function renderDlssRuntimeCallouts(): string {
   const nr = settingValue('neural_rendering') === 'on'
   const gpu = hardware?.gpu ?? ''
   const features = [
-    { enabled: settingValue('frame_warp') === 'on', id: 'dlss-latewarp', label: 'Reflex 2 Frame Warp' },
     { enabled: nr && /RTX\s*50\d\d/i.test(gpu), id: 'dlss-nr', label: 'signed DLSS 5 Neural Rendering' },
     { enabled: nr && /RTX\s*[234]0\d\d/i.test(gpu), id: 'dlss-nr-compat', label: 'unsigned openNR for DLSS 5' },
     { enabled: dlssAvailable && settingValue('ray_reconstruction') === 'on', id: 'dlss-rr', label: 'DLSS Ray Reconstruction' },
@@ -1730,62 +1741,6 @@ function formatKeyLabel(token: string): string {
   return token
 }
 
-function domKeyToToken(event: KeyboardEvent): string | null {
-  const { code, key } = event
-  if (/^Key([A-Z])$/.test(code)) return code.slice(3)
-  if (/^Digit([0-9])$/.test(code)) return code.slice(5)
-  if (key.length === 1 && /^[a-z0-9]$/i.test(key)) return key.toUpperCase()
-  const named: Record<string, string> = {
-    Backspace: 'Backspace',
-    Tab: 'Tab',
-    Enter: 'Enter',
-    NumpadEnter: 'Enter',
-    ShiftLeft: 'Shift',
-    ShiftRight: 'Shift',
-    ControlLeft: 'Ctrl',
-    ControlRight: 'Ctrl',
-    AltLeft: 'Alt',
-    AltRight: 'Alt',
-    CapsLock: 'CapsLock',
-    Space: 'Space',
-    ArrowLeft: 'Left',
-    ArrowUp: 'Up',
-    ArrowRight: 'Right',
-    ArrowDown: 'Down',
-  }
-  if (named[code]) return named[code]
-  if (/^F([1-9]|1[0-2])$/.test(code)) {
-    return code
-  }
-  if (/^Numpad([0-9])$/.test(code)) {
-    return 'Num' + code.slice(6)
-  }
-  const extraVk: Record<string, number> = {
-    CapsLock: 0x14,
-    PageUp: 0x21,
-    PageDown: 0x22,
-    End: 0x23,
-    Home: 0x24,
-    Insert: 0x2d,
-    Delete: 0x2e,
-    Semicolon: 0xba,
-    Equal: 0xbb,
-    Comma: 0xbc,
-    Minus: 0xbd,
-    Period: 0xbe,
-    Slash: 0xbf,
-    Backquote: 0xc0,
-    BracketLeft: 0xdb,
-    Backslash: 0xdc,
-    BracketRight: 0xdd,
-    Quote: 0xde,
-  }
-  if (extraVk[code] != null) {
-    return '0x' + extraVk[code].toString(16).toUpperCase().padStart(2, '0')
-  }
-  return null
-}
-
 function mouseButtonToToken(button: number): string | null {
   switch (button) {
     case 0:
@@ -1803,6 +1758,33 @@ function mouseButtonToToken(button: number): string | null {
   }
 }
 
+function takeBindings(payload: BindingsPayload): void {
+  bindingsState = payload.bindings
+  bindingsBase = structuredClone(payload.bindings)
+  bindingsPath = payload.path
+  bindingsExists = payload.exists
+  bindingsError = undefined
+}
+
+/** What the game's own menu changed, for a page that may be open: nothing is drawn again without a change. */
+async function followBindings(): Promise<void> {
+  const before = JSON.stringify(bindingsState)
+  const idle = () => !bindingsLoading && !capturingBind && !savingCount && !bindingsSaveTimer && JSON.stringify(bindingsState) === before
+  if (!bindingsState || !idle()) return
+  const { bindings, dataDir } = config.paths
+  try {
+    const payload = await invoke<BindingsPayload>('load_bindings', { bindingsPath: bindings, dataDir })
+    if (!idle() || bindings !== config.paths.bindings || dataDir !== config.paths.dataDir) return
+    takeBindings(payload)
+    if (JSON.stringify(bindingsState) === before) return
+  } catch (error) {
+    if (!idle()) return
+    bindingsState = undefined
+    bindingsError = error instanceof Error ? error.message : String(error)
+  }
+  if (tab === 'Settings' && settingsTab === 'keybinds') drawSettingsTabContent()
+}
+
 async function refreshBindings(notify = false): Promise<void> {
   bindingsLoading = true
   bindingsError = undefined
@@ -1811,11 +1793,10 @@ async function refreshBindings(notify = false): Promise<void> {
       bindingsPath: config.paths.bindings,
       dataDir: config.paths.dataDir,
     })
-    bindingsState = payload.bindings
-    bindingsPath = payload.path
-    bindingsExists = payload.exists
+    takeBindings(payload)
     if (notify) setNotice('Reloaded bindings.ini from disk.')
   } catch (error) {
+    bindingsState = undefined
     bindingsError = error instanceof Error ? error.message : String(error)
     if (notify) setNotice(error, true)
   } finally {
@@ -1824,20 +1805,34 @@ async function refreshBindings(notify = false): Promise<void> {
   }
 }
 
-async function persistBindings(label = 'Saved'): Promise<void> {
-  if (!bindingsState) return
+function persistBindings(label = 'Saved'): Promise<void> {
+  window.clearTimeout(bindingsSaveTimer)
+  bindingsSaveTimer = undefined
+  // One at a time: each save starts from what the one before it wrote.
+  bindingsQueue = bindingsQueue.then(() => writeBindings(label))
+  return bindingsQueue
+}
+
+async function writeBindings(label: string): Promise<void> {
+  if (!bindingsState || !bindingsBase) return
   savingCount++
   updateSyncPill()
+  const sent = structuredClone(bindingsState)
   try {
     const payload = await invoke<BindingsPayload>('save_bindings', {
       bindingsPath: config.paths.bindings,
       dataDir: config.paths.dataDir,
-      bindings: bindingsState,
+      base: bindingsBase,
+      bindings: sent,
     })
-    bindingsState = payload.bindings
-    bindingsPath = payload.path
-    bindingsExists = payload.exists
-    bindingsError = undefined
+    if (JSON.stringify(bindingsState) === JSON.stringify(sent)) {
+      takeBindings(payload)
+      const shown = JSON.stringify(payload.bindings) === JSON.stringify(sent)
+      if (!shown && tab === 'Settings' && settingsTab === 'keybinds' && !capturingBind) drawSettingsTabContent()
+    } else {
+      // Changed again meanwhile: the next save has only that left to write.
+      bindingsBase = sent
+    }
     if (!config.paths.bindings && payload.path) {
       config.paths.bindings = payload.path
       await invoke<void>('save_config', { config })
@@ -1858,23 +1853,16 @@ function scheduleBindingsSave(label = 'Saved', delay = 180): void {
   }, delay)
 }
 
+function fillRange(range: HTMLInputElement): void {
+  const [value, min, max] = [range.value, range.min, range.max].map(Number.parseFloat)
+  range.style.setProperty('--fill', `${Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100))}%`)
+}
+
 function commitCapturedKey(token: string): void {
   if (!capturingBind || !bindingsState) return
   const { action, index } = capturingBind
   capturingBind = null
-  const current = [...(bindingsState.keys[action] ?? [])]
-  const existingIdx = current.findIndex(k => k.toLowerCase() === token.toLowerCase())
-  if (index === null) {
-    if (existingIdx === -1) current.push(token)
-  } else {
-    if (existingIdx !== -1 && existingIdx !== index) {
-      current.splice(existingIdx, 1)
-    }
-    const targetIdx = Math.min(index, current.length)
-    if (targetIdx < current.length) current[targetIdx] = token
-    else current.push(token)
-  }
-  bindingsState.keys[action] = current
+  bindingsState.keys[action] = placeKey(bindingsState.keys[action] ?? [], index, token)
   drawSettingsTabContent()
   void persistBindings('Keybind saved')
 }
@@ -2015,7 +2003,7 @@ function renderAppearanceSection(): string {
             <div class="setting-label-row">
               <span class="setting-label">Color Theme</span>
             </div>
-            <p class="setting-desc">Applies to the vikings-larp launcher and all in-game overlays (F9 performance HUD, F10 menu, pipeline progress). Default: Sunset.</p>
+            <p class="setting-desc">Applies to the vikings-larp launcher and all in-game overlays (F9 performance HUD, F10 menu, pipeline progress). Default: Vice.</p>
           </div>
           <div class="setting-control-cell">
             <div class="theme-presets-inline">${chips}</div>
@@ -2084,6 +2072,8 @@ function renderKeybindsTab(): string {
                   <button type="button" class="btn sm ghost" data-kb-bind-esc="1" title="Bind Escape key">Esc</button>
                   <button type="button" class="btn sm ghost" data-kb-cancel="1">Cancel</button>
                 </span>`
+              : bound.length && singleKeyActions.has(action.key)
+              ? ''
               : `<button type="button" class="kb-add-btn" data-kb-capture="${esc(action.key)}">${bound.length ? '+ Add' : '+ Bind'}</button>`
 
           return `
@@ -2441,7 +2431,7 @@ function drawSettingsTabContent(): void {
       )
       if (!defs.length) return ''
       untestedCount += defs.length
-      return `<div class="adv-group-title">${esc(group)} · ${defs.length}</div>
+      return `<div class="adv-group-title"><span>${esc(group)}</span> · ${defs.length}</div>
         <div class="flat-rows inset">${defs.map(renderTitleSettingRow).join('')}</div>`
     })
     .join('')
@@ -3015,7 +3005,7 @@ function renderModRow(mod: ModRow, enabledCount: number, locked: boolean): strin
           <h2 class="runtime-title" title="${esc(mod.path)}">${name}</h2>
           <span class="runtime-folder-tag">${esc(mod.kind.toUpperCase())}</span>
         </div>
-        <p class="runtime-detail">${detail} · ${formatBytes(mod.size)}</p>
+        <p class="runtime-detail"><span>${detail}</span> · ${formatBytes(mod.size)}</p>
       </div>
       <div class="runtime-actions">
         ${order}
@@ -3290,6 +3280,9 @@ async function changePath(key: keyof Paths | 'mfgUnlocker', value: string): Prom
   try {
     await invoke<void>('check_path', { key, path: value })
     if (key === 'dataDir') await flushSettingWrites()
+    // The controls beside the saves, or in the file chosen until now, before the page turns to another one.
+    if (bindingsSaveTimer) void persistBindings()
+    await bindingsQueue
     if (key === 'mfgUnlocker') config.launch.mfgUnlocker = value
     else config.paths[key] = value
     if (input) input.value = input.title = value
@@ -3305,7 +3298,7 @@ async function changePath(key: keyof Paths | 'mfgUnlocker', value: string): Prom
         setNotice(`Data folder changed. Existing saves in "${previous}" were not moved — use PC Setup → Import Saves if you want to copy them here.`)
       }
     }
-    if (key === 'bindings' || key === 'gameDir') {
+    if (key === 'bindings' || key === 'dataDir') {
       bindingsState = undefined
       await refreshBindings()
     }
@@ -3407,8 +3400,8 @@ async function refreshRuntimes(rerender = true): Promise<void> {
   }
 }
 
-async function installRuntimeIds(ids: string[]): Promise<void> {
-  if (runtimeBusy || isBusyProcess() || !config.paths.larpExe || !ids.length) return
+async function installRuntimeIds(ids: string[]): Promise<boolean> {
+  if (runtimeBusy || isBusyProcess() || !config.paths.larpExe || !ids.length) return false
   runtimeBusy = true
   runtimeRequest++
   runtimeLoading = false
@@ -3425,9 +3418,11 @@ async function installRuntimeIds(ids: string[]): Promise<void> {
     }
     runtimesChecked = true
     setNotice('Installed and verified DLSS Frame Gen + MFG-Unlocker runtimes.')
+    return true
   } catch (error) {
     setNotice(error, true)
     await refreshRuntimes(false)
+    return false
   } finally {
     runtimeBusy = false
     runtimeProgress = undefined
@@ -3497,39 +3492,24 @@ async function runRuntimeAction(act: string, id?: string): Promise<void> {
   }
 }
 
-async function openRuntimeFolderDialog(pkgId: string): Promise<void> {
-  const root = larpRootDir()
-  if (!root) return
-  const pkg = packages.find(p => p.id === pkgId)
-  const targetDir = pkg && pkg.status !== 'Missing' && pkg.folder ? `${root}\\${pkg.folder}` : root
-  try {
-    await open({
-      title: pkg ? `${pkg.title} — ${targetDir}` : `Runtime Directory — ${root}`,
-      directory: true,
-      multiple: false,
-      defaultPath: targetDir,
-    })
-  } catch {
-    await open({
-      title: `Runtime Directory — ${root}`,
-      directory: true,
-      multiple: false,
-      defaultPath: root,
-    })
-  }
-}
-
 /* ============================================================================
  * Settings Mutation & Presets
  * ============================================================================ */
 
 function setLaunchOptionValue(key: keyof LaunchOptions, value: string | boolean | number | null): void {
-  const consoleChange = key === 'console' && typeof value === 'string' && value !== config.launch.console
+  if (key === 'console' && typeof value === 'string' && value !== config.launch.console) void changeConsole(value)
+  else storeLaunchOption(key, value)
+}
+
+/** Each console has its preset: graphics quality back to the game's own for that console, Series S lighter,
+ *  Series X with the finest textures (↺ restores). Without it the console stays as it is. */
+async function changeConsole(value: string): Promise<void> {
+  if (await replaceSettings('apply_console_preset', value)) storeLaunchOption('console', value)
+}
+
+function storeLaunchOption(key: keyof LaunchOptions, value: string | boolean | number | null): void {
   Object.assign(config.launch, { [key]: value })
   if (key === 'console') dropNativeOnSeriesS()
-  // Each console has its preset: graphics quality back to the game's own for that
-  // console, Series S lighter, Series X with the finest textures (↺ restores).
-  if (consoleChange) void replaceSettings('apply_console_preset', value as string)
   const field = launchFields.find(f => f.key === key)
   const label = key === 'resolution' ? 'Resolution' : field?.label ?? key
   const choiceLabel = field?.choices?.find(([v]) => v === value)?.[1]
@@ -3567,15 +3547,15 @@ function handleLaunchInput(target: HTMLInputElement | HTMLSelectElement, key: ke
   setLaunchOptionValue(key, value)
 }
 
-async function replaceSettings(command: 'apply_ps5_pro_preset' | 'apply_console_preset' | 'restore_settings_backup', target?: string): Promise<void> {
-  if (presetDisabled()) return
+async function replaceSettings(command: 'apply_ps5_pro_preset' | 'apply_console_preset' | 'restore_settings_backup', target?: string): Promise<boolean> {
+  if (presetDisabled()) return false
   const dataDir = config.paths.dataDir
   const applying = command !== 'restore_settings_backup'
   const focusId = document.querySelector<HTMLButtonElement>('.share-settings button:focus')?.id
   presetBusy = true
   updateChrome()
   void flushSettingWrites()
-  await queueSettingsWrite(async previousSaved => {
+  const done = await queueSettingsWrite(async previousSaved => {
     if (!previousSaved) return
     values = await invoke<Values>(command, target ? { dataDir, console: target } : { dataDir })
     hasSettingsBackup = applying
@@ -3593,6 +3573,7 @@ async function replaceSettings(command: 'apply_ps5_pro_preset' | 'apply_console_
   if (focusId && document.activeElement === document.body) {
     el(focusId)?.focus({ preventScroll: true })
   }
+  return done
 }
 
 type ImportedSettings = { config: Config; values: Values; launchCount: number; settingsCount: number; tequila: string }
@@ -3609,7 +3590,8 @@ async function loadPs5PresetValues(): Promise<void> {
 
 async function exportSettings(): Promise<void> {
   if (presetDisabled()) return
-  const date = new Date().toISOString().slice(0, 10)
+  const now = new Date()
+  const date = new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10)
   const path = await save({
     title: 'Export settings',
     defaultPath: `vikings-larp-settings-${date}.json`,
@@ -3678,10 +3660,7 @@ async function resetActiveSettingsTab(): Promise<void> {
         bindingsPath: config.paths.bindings,
         dataDir: config.paths.dataDir,
       })
-      bindingsState = payload.bindings
-      bindingsPath = payload.path
-      bindingsExists = payload.exists
-      bindingsError = undefined
+      takeBindings(payload)
       if (!config.paths.bindings && payload.path) {
         config.paths.bindings = payload.path
         await invoke<void>('save_config', { config })
@@ -3845,7 +3824,8 @@ async function applySetupFix(id: string): Promise<boolean> {
         dropNativeOnSeriesS()
         if (preset.texture !== 'default' && settingValue('texture_detail') !== preset.texture) {
           saveTitleSetting('texture_detail', preset.texture, 'Texture Detail')
-          await flushSettingWrites('Recommended settings')
+          // The settings notice says why.
+          if (!(await flushSettingWrites('Recommended settings'))) return false
         }
       }
       setupResults[id] = 'Recommended settings applied.'
@@ -3866,8 +3846,13 @@ async function applySetupFix(id: string): Promise<boolean> {
 async function applyAllSetupFixes(): Promise<void> {
   // The driver page is a link, not a fix: leave it to its button.
   const fixable = setupChecks.filter(c => c.fix && c.id !== 'driver')
-  for (const check of fixable) await applySetupFix(check.id)
+  const failed: string[] = []
+  for (const check of fixable) if (!(await applySetupFix(check.id))) failed.push(translateString(check.title))
   await refreshSetup()
+  if (failed.length) {
+    setNotice(`Could not apply: ${failed.join(', ')}. The reason is shown in PC Setup.`, true, [{ label: 'Open PC Setup', action: 'notice-open-setup' }])
+    return
+  }
   const reboot = fixable.some(c => c.reboot)
   setNotice(reboot ? 'Recommended fixes applied. Restart Windows so the pagefile / GPU scheduling changes take effect.' : 'Recommended fixes applied.')
 }
@@ -3912,7 +3897,7 @@ function renderSaves(): string {
   const rows = list.length
     ? list
         .map(src => {
-          const when = src.newest ? new Date(src.newest * 1000).toLocaleString() : 'unknown date'
+          const when = src.newest ? new Date(src.newest * 1000).toLocaleString(locale()) : 'unknown date'
           return `
             <article class="runtime-row">
               <div class="runtime-info">
@@ -4132,6 +4117,18 @@ function selectTab(next: Tab, focus = false): void {
  * Named Actions
  * ============================================================================ */
 
+/** Says so on the button for a moment. A second click meanwhile changes nothing. */
+function showCopied(button: HTMLButtonElement): void {
+  if (button.dataset.copied) return
+  const label = button.innerHTML
+  button.dataset.copied = '1'
+  button.innerHTML = `${icons.check}<span>Copied</span>`
+  window.setTimeout(() => {
+    button.innerHTML = label
+    delete button.dataset.copied
+  }, 1500)
+}
+
 async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<void> {
   switch (name) {
     case 'dismiss-notice':
@@ -4164,7 +4161,8 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       break
     case 'notice-open-graphics':
       settingsTab = 'graphics'
-      selectTab('Settings')
+      if (tab === 'Settings') drawSettingsTabContent()
+      else selectTab('Settings')
       break
     case 'topbar-launch':
       if (process?.active) await stopProcess()
@@ -4206,14 +4204,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'palette-copy': {
       const css = formatCssTokensSnippet(config.theme)
       await navigator.clipboard.writeText(css)
-      if (triggerBtn) {
-        const prev = triggerBtn.innerHTML
-        triggerBtn.innerHTML = `${icons.check}<span>Copied</span>`
-        window.clearTimeout(copyFeedbackTimer)
-        copyFeedbackTimer = window.setTimeout(() => {
-          triggerBtn.innerHTML = prev
-        }, 1600)
-      }
+      if (triggerBtn) showCopied(triggerBtn)
       break
     }
     case 'clear-search': {
@@ -4230,7 +4221,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       applyBestPreset()
       break
     case 'apply-ps5-pro-preset':
-      await replaceSettings('apply_ps5_pro_preset')
+      if (!(await replaceSettings('apply_ps5_pro_preset'))) break
       // PS5 Pro runs as Series X (its texture pool), as in VODKA and LMB.
       if (config.launch.console !== 'series-x') {
         config.launch.console = 'series-x'
@@ -4251,8 +4242,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'install-dlss-fg': {
       const stack = dlssFgStackState()
       const toInstall = stack.missingIds.length ? stack.missingIds : ['streamline', 'mfg']
-      await installRuntimeIds(toInstall)
-      applyBestPreset()
+      if (await installRuntimeIds(toInstall)) applyBestPreset()
       break
     }
     case 'reload-settings':
@@ -4300,13 +4290,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       const visible = filteredLogs()
       if (!visible.length) break
       await navigator.clipboard.writeText(visible.map(formatPlainLog).join(''))
-      if (triggerBtn) {
-        const prev = triggerBtn.innerHTML
-        triggerBtn.innerHTML = `${icons.check}<span>Copied</span>`
-        window.setTimeout(() => {
-          triggerBtn.innerHTML = prev
-        }, 1400)
-      }
+      if (triggerBtn) showCopied(triggerBtn)
       break
     }
     case 'clear-logs':
@@ -4352,6 +4336,12 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
         await applySetupFix(id)
         await refreshSetup()
       }
+      break
+    }
+    case 'setup-fix-pagefile': {
+      const done = await applySetupFix('pagefile')
+      setNotice(setupResults.pagefile, !done, done ? undefined : [{ label: 'Open PC Setup', action: 'notice-open-setup' }])
+      await refreshSetup()
       break
     }
     case 'setup-apply-all':
@@ -4485,7 +4475,7 @@ function drawUpdateUi(): void {
       railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">…</span>`
     } else if (updateInfo?.updateAvailable) {
       railBtn.innerHTML = `<span class="dot live"></span><span class="rail-update-label">Update v${esc(updateInfo.latestVersion)}</span>`
-      railBtn.title = `vikings-larp v${updateInfo.latestVersion} is available — click to install`
+      railBtn.title = `vikings-larp v${updateInfo.latestVersion} is available`
     } else {
       railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span>`
       railBtn.title = `vikings-larp v${version} — click to check for updates`
@@ -4529,7 +4519,7 @@ function drawUpdateUi(): void {
       <div class="update-banner-head">
         <div class="update-banner-copy">
           <strong>vikings-larp v${esc(updateInfo.latestVersion)} is available</strong>
-          <small>Installed v${esc(updateInfo.currentVersion)}${esc(sizeText)} · Verified with SHA-256 from ${esc(updateInfo.source ?? 'GitHub')}</small>
+          <small><span>Installed v${esc(updateInfo.currentVersion)} · Verified with SHA-256 from ${esc(updateInfo.source ?? 'GitHub')}</span>${esc(sizeText)}</small>
         </div>
         <div class="update-banner-actions">
           <button type="button" class="btn sm ghost" data-action="dismiss-update">Later</button>
@@ -4685,7 +4675,7 @@ function wireEvents(): void {
       } else if (button.dataset.runtime) {
         await runRuntimeAction(button.dataset.runtime, button.dataset.package)
       } else if (button.dataset.openRuntimeFolder !== undefined) {
-        await openRuntimeFolderDialog(button.dataset.openRuntimeFolder)
+        await invoke<void>('open_runtime_folder', { larpExe: config.paths.larpExe, id: button.dataset.openRuntimeFolder })
       } else if (button.dataset.segKind && button.dataset.segKey && button.dataset.segValue !== undefined) {
         const kind = button.dataset.segKind
         const key = button.dataset.segKey
@@ -4772,11 +4762,15 @@ function wireEvents(): void {
           key === 'aimSensitivity'
             ? Math.min(0.05, Math.max(0.00005, parsed))
             : Math.min(5, Math.max(0.005, parsed))
-        drawSettingsTabContent()
+        const range = document.querySelector<HTMLInputElement>(`input[data-kb-range="${key}"]`)
+        if (range) {
+          range.value = String(bindingsState[key])
+          fillRange(range)
+        }
         void persistBindings('Sensitivity saved')
-      } else {
-        target.value = String(bindingsState[key])
       }
+      // Not a new page: the box may hold the focus.
+      target.value = String(bindingsState[key])
     } else if (target.dataset.swatchHex) {
       const token = target.dataset.swatchHex
       if (!isValidHex(target.value)) {
@@ -4816,10 +4810,7 @@ function wireEvents(): void {
       const parsed = Number.parseFloat(target.value)
       if (Number.isFinite(parsed) && parsed > 0) {
         bindingsState[key] = parsed
-        const min = Number.parseFloat(target.min)
-        const max = Number.parseFloat(target.max)
-        const pct = Math.max(0, Math.min(100, ((parsed - min) / (max - min)) * 100))
-        target.style.setProperty('--fill', `${pct}%`)
+        fillRange(target)
         const numInput = document.querySelector<HTMLInputElement>(`input[data-kb-num="${key}"]`)
         if (numInput) numInput.value = String(parsed)
         scheduleBindingsSave('Sensitivity saved')
@@ -4838,19 +4829,6 @@ function wireEvents(): void {
         | 'wheelWeaponSwitch'
       bindingsState[key] = (target as HTMLInputElement).checked
       void persistBindings('Saved')
-    } else if (target.dataset.kbNum && bindingsState) {
-      const key = target.dataset.kbNum as 'aimSensitivity' | 'sensitivity'
-      const parsed = Number.parseFloat(target.value)
-      if (Number.isFinite(parsed) && parsed > 0) {
-        bindingsState[key] =
-          key === 'aimSensitivity'
-            ? Math.min(0.05, Math.max(0.00005, parsed))
-            : Math.min(5, Math.max(0.005, parsed))
-        drawSettingsTabContent()
-        void persistBindings('Sensitivity saved')
-      } else {
-        target.value = String(bindingsState[key])
-      }
     } else if (target.dataset.swatchHex) {
       const key = target.dataset.swatchHex
       if (isValidHex(target.value)) {
@@ -4888,7 +4866,7 @@ function wireEvents(): void {
           drawSettingsTabContent()
           return
         }
-        const token = domKeyToToken(event)
+        const token = keyToken(event)
         if (token) commitCapturedKey(token)
         return
       }
@@ -4907,7 +4885,7 @@ function wireEvents(): void {
       return
     }
 
-    if (!(event.target instanceof HTMLElement) || !event.target.closest('.rail-nav[role="tablist"]')) return
+    if (!(event.target instanceof HTMLElement) || !event.target.closest('.top-tabs')) return
     const tabIds = TABS.map(t => t.id)
     const index = tabIds.indexOf(tab)
     switch (event.key) {
@@ -4968,6 +4946,7 @@ function wireEvents(): void {
 
   window.addEventListener('focus', () => {
     void refreshSettings()
+    void followBindings()
   })
 
   window.setInterval(() => {
@@ -5234,7 +5213,10 @@ async function main(): Promise<void> {
         } else {
           setNotice(process.message, process.failed)
         }
-        if (process.kind === 'play') void refreshSettings()
+        if (process.kind === 'play') {
+          void refreshSettings()
+          void followBindings()
+        }
       }
       updateChrome()
     }),

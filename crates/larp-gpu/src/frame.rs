@@ -666,6 +666,7 @@ pub(crate) extern "system" fn wait(
         crate::host::tick();
         crate::cardmem::pressure_tick(frame);
         mip_limits::frame();
+        crate::pieces::frame();
         crate::stall::start();
         // The frame is taken here; its submission is marked as beginning
         // after the flip's wait below, so the pacer's sleep is not counted

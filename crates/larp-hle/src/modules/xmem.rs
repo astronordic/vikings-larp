@@ -1519,14 +1519,30 @@ fn lift(physical: &mut Physical, at: usize) {
         return;
     };
     larp_gpu::title_memory_view_again(at, size);
+    #[cfg(test)]
+    guard_race_tests::reach(guard_race_tests::Step::Unmapping, at, size);
     // SAFETY: a view we mapped; it becomes a placeholder again.
     let unmapped = larp_gpu::mapping_call(true, || unsafe {
         UnmapViewOfFile2(GetCurrentProcess(), MEMORY_MAPPED_VIEW_ADDRESS { Value: at as *mut c_void }, MEM_PRESERVE_PLACEHOLDER)
     });
     if unmapped != 0 {
+        view_went(at, size);
         physical.placeholders.one(at, size);
     }
     larp_gpu::title_memory_view_call(false, size / PAGE, physical.views.len());
+}
+
+/// The view `[at, at + len)` was just taken away. Its guards were given up
+/// before that, but nothing keeps a refresh on another thread from guarding
+/// the still mapped view again in between, and those notes would say of the
+/// read-write view that follows that nothing wrote it. They are given up
+/// here, where only a placeholder is left: a guard tried from now on fails
+/// and notes the block absent, to be looked at again. Not after the new view
+/// is mapped (a guard armed on that one is right, and forgetting it would
+/// leave the page read-only with no note), nor if the unmapping failed (the
+/// old view is still there, maybe read-only).
+fn view_went(at: usize, len: usize) {
+    larp_gpu::title_memory_view_again(at, len);
 }
 
 /// Joins the placeholders `[base, base + len)` lies over into one of
@@ -1684,15 +1700,20 @@ fn map(
     if let Err(error) = commit(base, len, &slice) {
         // SAFETY: the view just mapped, back to a placeholder.
         if unsafe { UnmapViewOfFile2(GetCurrentProcess(), view, MEM_PRESERVE_PLACEHOLDER) } != 0 {
+            view_went(base, len);
             physical.placeholders.one(base, len);
         }
         return Err(error);
     }
+    #[cfg(test)]
+    guard_race_tests::reach(guard_race_tests::Step::Mapped, base, len);
     let (from, to) = (fresh.0.clamp(base, base + len), fresh.1.clamp(base, base + len));
     if from < to {
         // New contents, read-write: the GPU side's copies no longer guard it.
-        larp_gpu::title_memory_remapped(from, to - from);
+        larp_gpu::title_memory_mapped(from, to - from);
     }
+    #[cfg(test)]
+    guard_race_tests::reach(guard_race_tests::Step::Telling, base, len);
     // What the range shows now: what the GPU side reads in place, and the
     // addresses that show the same bytes (`larp_gpu` `titleviews`).
     larp_gpu::title_memory_view(base, len, slice.section.0.as_raw_handle() as usize, (slice.index * PAGE) as u64);
@@ -1838,6 +1859,8 @@ fn unmap(physical: &mut Physical, base: usize, len: usize) {
         if gone_end < at + size {
             larp_gpu::title_memory_view_again(gone_end, at + size - gone_end);
         }
+        #[cfg(test)]
+        guard_race_tests::reach(guard_race_tests::Step::Unmapping, at, size);
         // SAFETY: a view we mapped; it becomes a placeholder again.
         let unmapped = larp_gpu::mapping_call(true, || unsafe {
             UnmapViewOfFile2(
@@ -1851,6 +1874,7 @@ fn unmap(physical: &mut Physical, base: usize, len: usize) {
         // A placeholder of exactly the view's range (what is mapped again
         // of it below splits it).
         if unmapped != 0 {
+            view_went(at, size);
             physical.placeholders.one(at, size);
         }
         larp_gpu::title_memory_view_call(false, size / PAGE, physical.views.len());
@@ -2303,6 +2327,9 @@ mod joined_mapping_tests {
 }
 
 #[cfg(test)]
+mod guard_race_tests;
+
+#[cfg(test)]
 mod placeholder_tests {
     use super::*;
 
@@ -2312,7 +2339,7 @@ mod placeholder_tests {
     /// its start), with the placeholders `known` (start and length in
     /// pages) believed, and a view mapped in place of the placeholder that
     /// starts at page `view`: its base and the beliefs.
-    fn placeholders_cut(cuts: &[usize], known: &[(usize, usize)], view: Option<usize>) -> (usize, Physical) {
+    pub(super) fn placeholders_cut(cuts: &[usize], known: &[(usize, usize)], view: Option<usize>) -> (usize, Physical) {
         // SAFETY: reserves a placeholder of our own.
         let base = unsafe {
             VirtualAlloc2(
@@ -2365,7 +2392,7 @@ mod placeholder_tests {
         }
         (base, physical)
     }
-    const PAGES: usize = 16;
+    pub(super) const PAGES: usize = 16;
 
     /// The placeholders (and a view in place of one) the system has over the
     /// reservation at `base` (start and length in pages), which are then

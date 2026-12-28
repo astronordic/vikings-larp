@@ -152,12 +152,9 @@ fn locate_bindings_ini(
             }
         }
     }
-    for candidate in [source_dir.join("bindings.ini"), data_dir.join("bindings.ini")] {
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
+    [source_dir.join("bindings.ini"), data_dir.join("bindings.ini")]
+        .into_iter()
+        .find(|candidate| candidate.is_file())
 }
 
 fn summarize_launch_options(cfg: &Config) -> String {
@@ -503,7 +500,9 @@ pub fn import_from_vodka(
 
         // Merge launch options with TEQUILA's safety invariants
         let mut launch = vcfg.launch;
-        launch.subrender_workers = launch.subrender_workers.clamp(5, 8);
+        if launch.subrender_workers != 0 {
+            launch.subrender_workers = launch.subrender_workers.clamp(5, 8);
+        }
         if launch.rt != "hardware" {
             launch.rt = "hardware".into();
         }
@@ -576,7 +575,7 @@ mod tests {
                 ultrawide: true,
                 mip_bias: Some(-0.6),
                 kept_mips_mb: Some(2048),
-                subrender_workers: 8,
+                subrender_workers: 0,
                 ..LaunchOptions::default()
             },
             theme: Theme {
@@ -668,6 +667,7 @@ mod tests {
         assert_eq!(report.config.paths.game_dir, vodka_game);
         assert_eq!(report.config.paths.cache_dir, teq_base.join("cache"));
         assert_eq!(report.config.launch.console, "series-x");
+        assert_eq!(report.config.launch.subrender_workers, 0, "Auto stays Auto");
         assert!(report.config.launch.ultrawide);
         assert_eq!(report.config.launch.mip_bias, Some(-0.6));
         assert_eq!(report.config.paths.bindings, teq_base.join("bindings.ini"));

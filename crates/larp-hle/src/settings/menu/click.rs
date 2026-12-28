@@ -2,7 +2,7 @@
 //! a click on the selected row steps its value (left: next, right: back),
 //! the same as Enter, an arrow and Enter on the keyboard.
 
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_LBUTTON, VK_RBUTTON};
 
 use super::{BACK, CONFIRM, LEFT, PAGE_COUNT, RIGHT, State, act_on, fov, mnk, overlay};
 use crate::settings::RUN_OUTPUT;
@@ -14,11 +14,15 @@ pub(super) enum Press {
     Right,
 }
 
+/// Whether the left and the right button are down.
+pub(super) fn held() -> [bool; 2] {
+    [VK_LBUTTON, VK_RBUTTON].map(|vk| mnk::mouse_down(vk as u8))
+}
+
 /// Polls the mouse buttons; on a fresh press over the menu, acts on it.
 /// Returns whether the menu changed and needs drawing again.
 pub(super) fn click(s: &mut State) -> bool {
-    // SAFETY: reads the held bit only, never the press latch.
-    let held = unsafe { [GetAsyncKeyState(i32::from(VK_LBUTTON)) < 0, GetAsyncKeyState(i32::from(VK_RBUTTON)) < 0] };
+    let held = held();
     let before = std::mem::replace(&mut s.menu.mouse_held, held);
     let press = if held[0] && !before[0] {
         Press::Left

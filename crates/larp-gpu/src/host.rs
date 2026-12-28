@@ -2565,7 +2565,11 @@ fn report_failure(host: Option<&Host>, mut text: String, removed: bool) -> ! {
     }
     match ON_FAILURE.get() {
         Some(report) => report(&text),
-        None => std::process::abort(),
+        // (No front end set it: a test, whose log nobody reads.)
+        None => {
+            eprintln!("{text}");
+            std::process::abort()
+        }
     }
 }
 
@@ -15437,6 +15441,11 @@ impl Host {
         crate::queues::submitted(queue);
         if queue == crate::queues::COMPUTE {
             LAST_COMPUTE_FRAME.store(crate::frame::current(), Ordering::Relaxed);
+            // The launcher's sign that work reached the async compute queue.
+            static SEEN: std::sync::Once = std::sync::Once::new();
+            if crate::queues::async_compute() {
+                SEEN.call_once(|| tracing::info!("Tequila runtime async_work=observed"));
+            }
         }
         // A title list with a wait for earlier work (its setup lists): the
         // submission goes behind everything submitted before it on both
@@ -21936,13 +21945,6 @@ impl Host {
                 }
             }
             p.meter.frame(p.hwnd);
-            if crate::pacing::active() {
-                crate::pacing::outputrate::on_tick();
-                crate::pacing::update_frame_cap(
-                    crate::dlssfg::generated_each(),
-                    u64::try_from(crate::frame::paced_interval().as_nanos()).unwrap_or(u64::MAX),
-                );
-            }
             #[cfg(feature = "diagnostics")]
             return Some(probe.is_some_and(|b| crate::capture::black(&b)));
             #[cfg(not(feature = "diagnostics"))]
@@ -22082,7 +22084,6 @@ impl Host {
                 Ordering::Release,
             );
             let again = SHOWN_IN.swap(hwnd.0 as usize, Ordering::AcqRel) == hwnd.0 as usize;
-            crate::pacing::outputrate::note_window(hwnd.0 as usize);
             // Apply startup window mode asynchronously via PostMessageW to the
             // window thread so we never deadlock the Win32 message loop from
             // the render thread. Defaults to borderless fullscreen unless

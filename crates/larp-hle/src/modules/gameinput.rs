@@ -423,6 +423,10 @@ trait Source: Send {
     fn pad_is_playstation(&self, _slot: usize) -> bool {
         false
     }
+    /// Whether the pad in host slot `slot` is one the HID reader would read a second time.
+    fn pad_read_over_hid(&self, slot: usize) -> bool {
+        self.pad_is_playstation(slot)
+    }
     /// Overlay the script after sampling host activity. Report its own B even during overlap.
     fn apply_script(&mut self, _slot_zero: &mut Option<PadState>) -> bool {
         false
@@ -1244,8 +1248,43 @@ impl HidPresses {
     }
 }
 
+/// Which of several PlayStation pads plays: the first connected until a
+/// button or trigger of another one is pressed (never a stick, which can
+/// drift), then that one until the next such press.
+#[derive(Default)]
+struct Chosen {
+    id: Option<u64>,
+    /// Every pad's state at the last poll, for the press edges.
+    previous: Vec<(u64, PadState)>,
+}
+
+impl Chosen {
+    /// Moves the pad that plays to the front of `reports`.
+    fn first(&mut self, reports: &mut [(u64, PadState)]) {
+        let pressed = |report: &(u64, PadState)| {
+            self.previous.iter().any(|&(id, old)| id == report.0 && hid_press(Some(old), &report.1))
+        };
+        let mut at = reports.iter().position(|r| Some(r.0) == self.id).unwrap_or(0);
+        if reports.get(at).is_some_and(|r| !pressed(r))
+            && let Some(other) = reports.iter().position(pressed)
+        {
+            at = other;
+        }
+        self.previous.clear();
+        self.previous.extend_from_slice(reports);
+        if let Some(&(id, _)) = reports.get(at) {
+            if self.id.is_some_and(|old| old != id) {
+                tracing::debug!("PlayStation input: from another pad");
+            }
+            self.id = Some(id);
+            reports[..=at].rotate_right(1);
+        }
+    }
+}
+
 #[derive(Default)]
 struct AutoHid {
+    chosen: Chosen,
     id: Option<u64>,
     presses: HidPresses,
     slots: [HostOverlap; PADS],
@@ -1295,10 +1334,11 @@ impl AutoHid {
         if mode != playstation::Mode::Off && !ps_slots.contains(&true) {
             read(reports);
         }
+        self.chosen.first(reports);
         if mode == playstation::Mode::Auto {
             self.route(pads, reports.first_mut());
         } else {
-            *self = Self::default();
+            *self = Self { chosen: std::mem::take(&mut self.chosen), ..Self::default() };
         }
     }
 
@@ -2060,6 +2100,30 @@ mod auto_hid_tests {
     }
 
     #[test]
+    fn the_playstation_pad_pressed_last_plays() {
+        let drift = PadState { left_x: 0.9, ..pad(0) };
+        for mode in [Mode::Auto, Mode::Both, Mode::Native] {
+            let mut auto = AutoHid::default();
+            let mut first = |one, two| {
+                auto.sample(mode, &[None; PADS], &[false; PADS], |out| out.extend([(1, one), (2, two)]))[0]
+            };
+            // The second is held down as it connects: no press yet.
+            assert_eq!(first(pad(0), pad(X)), (1, pad(0)));
+            assert_eq!(first(pad(0), drift), (1, pad(0)));
+            assert_eq!(first(pad(0), pad(A)).0, 2);
+            assert_eq!(first(pad(0), pad(A)), (2, pad(A)));
+            assert_eq!(first(drift, pad(0)), (2, pad(0)));
+            assert_eq!(first(pad(B), pad(0)).0, 1);
+            assert_eq!(first(pad(B), pad(0)), (1, pad(B)));
+        }
+        // The one that plays goes: the other one at once.
+        let mut auto = AutoHid::default();
+        auto.sample(Mode::Auto, &[None; PADS], &[false; PADS], |out| out.push((1, pad(0))));
+        let left = auto.sample(Mode::Auto, &[None; PADS], &[false; PADS], |out| out.push((2, pad(0))));
+        assert_eq!(left, [(2, pad(0))]);
+    }
+
+    #[test]
     fn explicit_modes_and_sdl_do_not_replay_auto_buttons() {
         let mut auto = armed();
         let pads = [Some(pad(0)); PADS];
@@ -2473,7 +2537,7 @@ impl Hub {
     ) {
         stats::poll_begins();
         let mode = playstation::mode();
-        let (mut pads, host_ids, ps_slots, keys, scripted, script_b) = {
+        let (mut pads, host_ids, ps_slots, hid_slots, keys, scripted, script_b) = {
             let asked = Instant::now();
             let mut source = lock(&self.source);
             let wait = asked.elapsed();
@@ -2481,14 +2545,15 @@ impl Hub {
             let pads = samples.map(|sample| sample.map(|(pad, _)| pad));
             let host_ids = samples.map(|sample| sample.map_or(0, |(_, id)| id));
             let ps_slots: [bool; PADS] = std::array::from_fn(|slot| source.pad_is_playstation(slot));
+            let hid_slots: [bool; PADS] = std::array::from_fn(|slot| source.pad_read_over_hid(slot));
             let mut scripted = pads[0];
             let script_b = source.apply_script(&mut scripted);
             let typed = Instant::now();
             let keys = source.keys();
             stats::poll_host(wait, typed.elapsed());
-            (pads, host_ids, ps_slots, keys, scripted, script_b)
+            (pads, host_ids, ps_slots, hid_slots, keys, scripted, script_b)
         };
-        auto.sample_into(mode, &pads, &ps_slots, reports, playstation::pads_into);
+        auto.sample_into(mode, &pads, &hid_slots, reports, playstation::pads_into);
         {
             let mut targets = lock(&self.motor_targets);
             if mode == playstation::Mode::Native {

@@ -322,6 +322,12 @@ impl Layout {
         Ok(())
     }
 
+    /// `samplers` instead of the pixel stage's own (`super::samplers::given`).
+    pub(super) fn pixel_samplers(&mut self, samplers: &[StaticSampler]) -> Result<(), Refusal> {
+        self.samplers.retain(|s| s.ShaderVisibility != D3D12_SHADER_VISIBILITY_PIXEL);
+        self.samplers(D3D12_SHADER_VISIBILITY_PIXEL, samplers)
+    }
+
     pub(super) fn map_stage(
         &mut self,
         t: &HostShader,

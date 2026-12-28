@@ -19,12 +19,12 @@ use windows::core::Interface;
 const RUNTIME: &str = "nvngx_dlssnr.dll";
 const SIGNER: &str = "NVIDIA Corporation";
 const INVALID: &str = "Invalid NVIDIA signature on nvngx_dlssnr.dll";
-const MISSING: &str = "Install DLSS 5 NR via Get Runtimes";
+const MISSING: &str = "Install DLSS 5 NR in the Runtimes tab";
 const NO_NGX: &str = "The NVIDIA NGX core is unavailable";
 const NOT_LOCAL: &str = "Use absolute local NGX model folders without redirects";
 const UNVERIFIED: &str = "Cannot verify all local copies of nvngx_dlssnr.dll";
 
-const BAD_HASH: &str = "Invalid openNR DLL. Reinstall via Get Runtimes";
+const BAD_HASH: &str = "Invalid openNR DLL. Reinstall in the Runtimes tab";
 pub(super) const UPDATE: &str = "Update the NVIDIA driver to 610.88 or newer";
 pub(super) const OUT_OF_DATE: u32 = 0xBAD0_000C;
 // The Windows driver gate in OptiScaler-NR-PreSR-MFG #60. Forcing direct
@@ -1100,7 +1100,7 @@ mod tests {
         assert!(matches!(compatibility(&root), Err(BAD_HASH)));
         for why in [MISSING, BAD_HASH] {
             let status = super::super::failure_status(why);
-            assert!(status.contains("Get Runtimes") && status.len() <= 74);
+            assert!(status.contains("Runtimes tab") && status.len() <= 74);
         }
         std::fs::remove_file(dll).unwrap();
         std::fs::remove_dir(compat).unwrap();

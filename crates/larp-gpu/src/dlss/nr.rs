@@ -418,7 +418,7 @@ impl Tuning {
 }
 
 fn feature_creation_error(result: u32) -> String {
-    format!("NR {result:#x}. Check driver and Get Runtimes")
+    format!("NR {result:#x}. Check driver and Runtimes tab")
 }
 
 fn failure_status(why: &str) -> String {
@@ -997,14 +997,21 @@ struct Recovery {
     clean: u16,
     last: Option<u64>,
     /// Paused far past the budget, or again soon after a resume: only
-    /// [`SLOW_FRAMES`] good frames resume.
+    /// [`Self::slow_wait`] good frames resume.
     slow: bool,
+    /// Pauses in a row within [`THRASH_FRAMES`] of a resume: each past the
+    /// first doubles the slow wait, up to 32 times.
+    relapses: u8,
 }
 
 impl Recovery {
+    fn slow_wait(&self) -> u16 {
+        SLOW_FRAMES << self.relapses.saturating_sub(1).min(5)
+    }
+
     /// The frames F10 says this pause waits for.
     fn shown(&self) -> u16 {
-        if self.slow { SLOW_FRAMES } else { QUICK_FRAMES }
+        if self.slow { self.slow_wait() } else { QUICK_FRAMES }
     }
 
     /// Whether NR may resume after `frame`. `clean` counts only with `good`.
@@ -1018,7 +1025,7 @@ impl Recovery {
         }
         self.last = Some(frame);
         if self.slow {
-            self.good >= SLOW_FRAMES
+            self.good >= self.slow_wait()
         } else {
             self.clean >= QUICK_FRAMES || self.good >= RESUME_FRAMES
         }
@@ -1114,6 +1121,8 @@ struct Presenter {
     recovery: Option<Recovery>,
     /// The frame the last pause for memory resumed at ([`THRASH_FRAMES`]).
     resumed: Option<u64>,
+    /// [`Recovery::relapses`] of the last pause.
+    relapses: u8,
     /// Frames in a row over the budget past [`OVER_SLACK`] ([`CARD_FRAMES`]).
     card_strain: Strain,
     /// Frames in a row of [`streaming_tight`] ([`LEVEL_FRAMES`]).
@@ -1124,6 +1133,7 @@ static STATE: Mutex<Presenter> = Mutex::new(Presenter {
     state: None,
     recovery: None,
     resumed: None,
+    relapses: 0,
     card_strain: Strain::NEW,
     level_strain: Strain::NEW,
 });
@@ -1169,11 +1179,13 @@ impl Presenter {
 
     /// The pause for memory, begun at `frame` if there is none: slow
     /// ([`SLOW_FRAMES`]) when `severe` or within [`THRASH_FRAMES`] of the
-    /// last resume.
+    /// last resume, and longer with each relapse ([`Recovery::slow_wait`]).
     fn recovery(&mut self, frame: u64, severe: bool) -> &mut Recovery {
         let repeat = self.resumed.is_some_and(|at| frame.saturating_sub(at) <= THRASH_FRAMES);
+        let relapses = &mut self.relapses;
         self.recovery.get_or_insert_with(|| {
-            let recovery = Recovery { slow: severe || repeat, ..Recovery::default() };
+            *relapses = if repeat { relapses.saturating_add(1) } else { 0 };
+            let recovery = Recovery { slow: severe || repeat, relapses: *relapses, ..Recovery::default() };
             WAITING.store(u32::from(recovery.shown()), Relaxed);
             recovery
         })
@@ -2459,6 +2471,7 @@ mod tests {
             state: None,
             recovery: None,
             resumed: None,
+            relapses: 0,
             card_strain: Strain::NEW,
             level_strain: Strain::NEW,
         }
@@ -2700,6 +2713,10 @@ mod tests {
         assert!(p.recovery.as_ref().unwrap().slow);
         assert_eq!(WAITING.load(Relaxed), u32::from(SLOW_FRAMES));
         assert_eq!(resume(&mut p, &mut frame, calm), u64::from(SLOW_FRAMES));
+        // Again soon after that: twice as long.
+        pause(&mut p, &mut frame, over);
+        assert_eq!(WAITING.load(Relaxed), u32::from(SLOW_FRAMES * 2));
+        assert_eq!(resume(&mut p, &mut frame, calm), u64::from(SLOW_FRAMES * 2));
         // Long after: quick again; a frame above the target restarts the
         // clean count, and room alone resumes after RESUME_FRAMES.
         frame += THRASH_FRAMES + 1;
@@ -2920,7 +2937,7 @@ mod tests {
         let message = failure_status(&feature_creation_error(0xbad00001));
         assert_eq!(
             message,
-            "NR 0xbad00001. Check driver and Get Runtimes. Restart to retry."
+            "NR 0xbad00001. Check driver and Runtimes tab. Restart to retry."
         );
         assert!(message.chars().count() <= 74);
         assert!(failure_status(&"x".repeat(56)).contains("local log"));

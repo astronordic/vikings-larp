@@ -50,7 +50,8 @@
 //!   256. Free space per large buffer: a first-fit list in 256-byte units.
 //! - **Bytes up.** At the making the system copy's bytes are read into
 //!   upload memory on the making thread (a placed buffer's are final then);
-//!   a vertex copy's go up again at each fill ([`filled`]). The copies go
+//!   a vertex copy's go up again at each fill ([`filled`]), or a frame later
+//!   where there was no upload memory for them ([`frame`]). The copies go
 //!   to the copy queue ahead of the next host submission, which runs behind
 //!   them (`Host::pieces_send`, [`take`]). Upload bytes waiting are bounded
 //!   ([`MOST`]): a making past the bound waits for a submission to take
@@ -1057,7 +1058,18 @@ fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64) -> Went {
     if len == 0 {
         return Went::Up;
     }
-    let mut reservation = reserve(&PENDING, &DRAINED, len as u64, || add(WAITS, 1));
+    go_up_with(reserve(&PENDING, &DRAINED, len as u64, || add(WAITS, 1)), address, id, system, len, at)
+}
+
+/// [`go_up`] with its bytes charged already.
+fn go_up_with(
+    mut reservation: PreparingGuard<'_, ID3D12Resource, crate::sparse::Span>,
+    address: u64,
+    id: u64,
+    system: usize,
+    len: usize,
+    at: u64,
+) -> Went {
     // Overlap fetching the source's first lines with the upload allocation.
     crate::safecopy::prefetch_range(system as *const u8, len);
     let upload = upload(len as u64);
@@ -1278,6 +1290,20 @@ fn reserve<'a, R, S>(
     PreparingGuard { pending, drained, len }
 }
 
+/// As [`reserve`], but `None` where that would wait.
+fn reserve_now<'a, R, S>(
+    pending: &'a Mutex<PendingUploads<R, S>>,
+    drained: &'a Condvar,
+    len: u64,
+) -> Option<PreparingGuard<'a, R, S>> {
+    let mut p = pending.lock().unwrap_or_else(|e| e.into_inner());
+    if p.busy(len) {
+        return None;
+    }
+    p.preparing += len;
+    Some(PreparingGuard { pending, drained, len })
+}
+
 /// Settles finished releases unless another thread holds the piece table:
 /// the drain never waits for it.
 fn try_settle(table: &Mutex<Option<State>>) {
@@ -1490,8 +1516,24 @@ pub(crate) fn filled(system: usize, len: usize) {
     if RANGE[1].load(Relaxed) == 0 || len == 0 {
         return;
     }
+    fill(&STATE, &OWED, system, len, go_up);
+}
+
+/// Fills that did not go up for want of upload memory ([`Went::Nowhere`]): by
+/// piece, its making and the part of it owed. The title writes a vertex copy
+/// once, so without another try the piece would draw what it held before.
+type Owed = BTreeMap<u64, (u64, std::ops::Range<u64>)>;
+static OWED: Mutex<Owed> = Mutex::new(BTreeMap::new());
+
+fn fill(
+    table: &Mutex<Option<State>>,
+    owed: &Mutex<Owed>,
+    system: usize,
+    len: usize,
+    mut send: impl FnMut(u64, u64, usize, usize, u64) -> Went,
+) {
     let found: smallvec::SmallVec<[(u64, u64, usize, usize, u64); 4]> = {
-        let mut g = state();
+        let mut g = table.lock().unwrap_or_else(|e| e.into_inner());
         let Some(s) = g.as_mut() else { return };
         let (a, b) = (system, system + len);
         let meeting = s.meeting(a, b);
@@ -1514,9 +1556,70 @@ pub(crate) fn filled(system: usize, len: usize) {
         add(FILLS_NO_PIECE, 1);
     }
     for (address, id, from, n, at) in found {
-        go_up(address, id, from, n, at);
+        if send(address, id, from, n, at) == Went::Nowhere {
+            owe(owed, address, id, at..at + n as u64);
+        }
         add(FILLS, 1);
         add(FILL_BYTES, n as u64);
+    }
+}
+
+fn owe(owed: &Mutex<Owed>, address: u64, id: u64, part: std::ops::Range<u64>) {
+    let mut owed = owed.lock().unwrap_or_else(|e| e.into_inner());
+    let (made, all) = owed.entry(address).or_insert_with(|| (id, part.clone()));
+    // An earlier making's is owed to nobody any more.
+    *all = if *made == id { all.start.min(part.start)..all.end.max(part.end) } else { part };
+    *made = id;
+}
+
+/// Once per frame: what [`OWED`] holds goes up, unless the upload bytes
+/// waiting are at their bound (a wait here would hold the title's frame).
+/// Where there still is no memory, the next try is [`OWED_PAUSE`] later.
+pub(crate) fn frame() {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let now = crate::frame::current();
+    // The buffer copies' own, by the same rule.
+    crate::shadow::send_owed(now);
+    if RANGE[1].load(Relaxed) == 0 || now < NEXT.load(Relaxed) {
+        return;
+    }
+    send_owed(&STATE, &OWED, |address, id, from, len, at| {
+        let Some(reservation) = reserve_now(&PENDING, &DRAINED, len as u64) else { return Went::Nowhere };
+        let went = go_up_with(reservation, address, id, from, len, at);
+        if went == Went::Nowhere {
+            NEXT.store(now + OWED_PAUSE, Relaxed);
+        }
+        went
+    });
+}
+
+/// Frames between two tries of [`frame`] that found no upload memory: each
+/// asks Windows for a buffer and logs its refusal.
+const OWED_PAUSE: u64 = 30;
+
+/// Sends what is owed to the pieces still live, from their system copies as
+/// they are now, until one finds no memory again.
+fn send_owed(
+    table: &Mutex<Option<State>>,
+    owed: &Mutex<Owed>,
+    mut send: impl FnMut(u64, u64, usize, usize, u64) -> Went,
+) {
+    let mut left = std::mem::take(&mut *owed.lock().unwrap_or_else(|e| e.into_inner()));
+    while let Some((address, (id, part))) = left.pop_first() {
+        let system = table
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|s| s.current(address, id).map(|p| p.system));
+        let Some(system) = system else { continue };
+        let len = (part.end - part.start) as usize;
+        if send(address, id, system + part.start as usize, len, part.start) == Went::Nowhere {
+            left.insert(address, (id, part));
+            break;
+        }
+    }
+    for (address, (id, part)) in left {
+        owe(owed, address, id, part);
     }
 }
 
@@ -1941,6 +2044,60 @@ mod tests {
         assert!(s.at(UNIT).unwrap().1.written);
         assert!(s.at_mut(end).is_none());
         assert!(!s.at_mut(next).unwrap().written);
+    }
+
+    #[test]
+    fn a_fill_without_upload_memory_goes_up_later_unless_its_piece_is_gone() {
+        let mut s = State::default();
+        let bounds = LiveBounds::new();
+        insert(&mut s, &bounds, 0x1_0000, 0x10_0000, 0x1000);
+        insert(&mut s, &bounds, 0x2_0000, 0x20_0000, 0x1000);
+        let table = Mutex::new(Some(s));
+        let owed = Mutex::new(Owed::new());
+        let mut asked = Vec::new();
+        let mut nowhere = |address, _, from, n, at| {
+            asked.push((address, from, n, at));
+            Went::Nowhere
+        };
+        fill(&table, &owed, 0x10_0100, 0x100, &mut nowhere);
+        fill(&table, &owed, 0x10_0400, 0x100, &mut nowhere);
+        fill(&table, &owed, 0x20_0000, 0x1000, &mut nowhere);
+        assert_eq!(asked.len(), 3);
+        // Still no memory: one try, and everything stays owed.
+        asked.clear();
+        send_owed(&table, &owed, |address, _, from, n, at| {
+            asked.push((address, from, n, at));
+            Went::Nowhere
+        });
+        assert_eq!(asked, [(0x1_0000, 0x10_0100, 0x400, 0x100)]);
+        // The second piece ends, and its address goes to another making.
+        {
+            let mut g = table.lock().unwrap();
+            let s = g.as_mut().unwrap();
+            s.release(0x2_0000, &bounds);
+            insert(s, &bounds, 0x2_0000, 0x30_0000, 0x1000);
+            s.pieces.get_mut(&0x2_0000).unwrap().id = 7;
+        }
+        for expected in [&[(0x1_0000, 0x10_0100, 0x400, 0x100)][..], &[]] {
+            asked.clear();
+            send_owed(&table, &owed, |address, _, from, n, at| {
+                asked.push((address, from, n, at));
+                Went::Up
+            });
+            assert_eq!(asked, expected);
+        }
+    }
+
+    #[test]
+    fn a_reservation_at_the_bound_is_refused_where_nobody_may_wait() {
+        let pending = Mutex::new(PendingUploads::<u64, ()>::new());
+        let drained = Condvar::new();
+        let most = reserve_now(&pending, &drained, MOST).expect("nothing waits yet");
+        assert!(reserve_now(&pending, &drained, 1).is_none());
+        assert_eq!(pending.lock().unwrap().preparing, MOST, "a refusal charges nothing");
+        drop(most);
+        assert!(reserve_now(&pending, &drained, 1).is_some());
+        assert_eq!(pending.lock().unwrap().preparing, 0);
     }
 
     #[test]

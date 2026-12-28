@@ -64,7 +64,7 @@ impl Candidate {
     }
 
     pub(crate) fn finish(self, pso: ID3D12PipelineState) -> Twin {
-        let roots_only = self.spec.assumptions.as_slice().iter().all(|w| w.kind == ConstKind::Ud);
+        let roots_only = roots_only(self.spec.assumptions);
         Twin {
             pso_unk: pso.cast::<windows::core::IUnknown>().ok(),
             pso,
@@ -72,6 +72,12 @@ impl Candidate {
             roots_only,
         }
     }
+}
+
+/// Whether every word of `assumptions` is a root constant. Only such a twin is
+/// ever picked ([`Twin::pick_by_roots`]), so no other is made.
+fn roots_only(assumptions: &ConstAssumptions) -> bool {
+    assumptions.as_slice().iter().all(|w| w.kind == ConstKind::Ud)
 }
 
 /// Whether any twin can be made this run: the guard is on and a profile
@@ -97,7 +103,7 @@ pub(crate) fn load(stage: &Stage, bytecode: &[u8]) -> Option<Candidate> {
     if bytecode.is_empty() || !eligible(stage) {
         return None;
     }
-    let assumptions = crate::uber_spec::profile()?.assumptions(&stage.shader.hash)?;
+    let assumptions = crate::uber_spec::profile()?.assumptions(&stage.shader.hash).filter(|a| roots_only(a))?;
     let spec = match precompiled(stage, bytecode, assumptions) {
         Some(code) => crate::uber_spec::Candidate { code, assumptions },
         None => crate::uber_spec::Candidate::for_stage(stage, &stage.shader.container, bytecode)?,
@@ -268,6 +274,8 @@ mod tests {
             ConstAssumption { kind: ConstKind::Cbv, table_slot: 1, ud_index: 0, entry_idx: 2, byte_off: 8, value: 5 },
         ])
         .unwrap();
+        // No twin is made for it: nothing would pick it.
+        assert!(roots_only(&a) && !roots_only(&with_cbv));
         // A matching root leaves the CBV word to the predicate.
         assert_eq!(roots_decide(&with_cbv, roots), Ok(None));
         // A mismatching root decides the base before any CBV is looked at.

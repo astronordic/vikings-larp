@@ -100,10 +100,13 @@ fn other_active_with(other_setting: u32, sony_present: bool) -> bool {
 /// Asked at every light update, some of them on the thread that reads the
 /// pads: only what the readers keep noted, never a listing of the devices.
 pub(super) fn other_active() -> bool {
-    other_active_with(
-        setting(false),
-        super::playstation::connected() || SONY_IN_SDL.load(Relaxed),
-    )
+    other_active_with(setting(false), playstation_open())
+}
+
+/// Whether a PlayStation pad is open, by the HID reader or by SDL, from what
+/// they keep noted: `playstation::connected` lists every HID device.
+pub(super) fn playstation_open() -> bool {
+    super::playstation::connected_now() || SONY_IN_SDL.load(Relaxed)
 }
 
 /// Whether one of the pads SDL has open is a PlayStation one.
@@ -160,9 +163,11 @@ pub(super) fn set_live(sony: bool, spec: Option<&str>) {
         spec.map_or(INHERIT, |s| mode_with_default(Some(s), None, AMBIENT)),
         Relaxed,
     );
-    if !sony && NATIVE_REQUESTED.load(Relaxed) {
-        start();
-        wake();
+    if !sony {
+        if NATIVE_REQUESTED.load(Relaxed) {
+            start();
+            wake();
+        }
         super::padlights::wake();
     }
 }

@@ -1966,14 +1966,32 @@ fn feature_request(
 
 struct FeatureSlot<T = Feature> {
     feature: Option<Arc<T>>,
-    /// A refused creation is only retried with a different request.
+    /// A refused creation is retried with a different request, for Super
+    /// Resolution also after a while ([`Self::waits`]).
     refused: Option<FeatureRequest>,
+    /// The refusals of that request in a row, and when the last one was.
+    refusals: u32,
+    refused_at: Option<Instant>,
     idle: SrIdle<T>,
 }
 
 impl<T> Default for FeatureSlot<T> {
     fn default() -> Self {
-        Self { feature: None, refused: None, idle: SrIdle::default() }
+        Self { feature: None, refused: None, refusals: 0, refused_at: None, idle: SrIdle::default() }
+    }
+}
+
+/// How long after a refusal Super Resolution is asked for again: the card may
+/// have had no memory for it. Each try can stop a frame, so the wait doubles
+/// from one to the next, up to 16 times.
+const SR_RETRY: Duration = Duration::from_secs(5);
+
+impl<T> FeatureSlot<T> {
+    /// Whether `request` was refused too shortly before `now` to try it again.
+    fn waits(&self, request: FeatureRequest, now: Instant) -> bool {
+        let wait = SR_RETRY * (1 << self.refusals.saturating_sub(1).min(4));
+        self.refused == Some(request)
+            && self.refused_at.is_none_or(|at| now.saturating_duration_since(at) < wait)
     }
 }
 
@@ -2211,8 +2229,15 @@ fn install<T>(
     backoff: &Mutex<SrBackoff>,
     now: impl FnOnce() -> Instant,
 ) -> (Option<Arc<T>>, Option<SrRecreate>) {
-    slot.refused = made.is_none().then_some(asked);
-    let recreate = if rr || made.is_none() { None } else { sr_made(slot, backoff, now) };
+    let recreate = if made.is_none() {
+        slot.refusals = if slot.refused == Some(asked) { slot.refusals.saturating_add(1) } else { 1 };
+        slot.refused_at = Some(now());
+        slot.refused = Some(asked);
+        None
+    } else {
+        (slot.refused, slot.refusals, slot.refused_at) = (None, 0, None);
+        if rr { None } else { sr_made(slot, backoff, now) }
+    };
     (std::mem::replace(&mut slot.feature, made), recreate)
 }
 
@@ -2347,6 +2372,26 @@ fn sr_recreate_notice(recreate: SrRecreate) {
     }
 }
 
+/// The title's `color` to its output size without a feature: whether it was
+/// recorded, and then the caller restores the title's bindings.
+fn plain_upscale(
+    list: &crate::host::HostList,
+    title_color: This,
+    color: &ID3D12Resource,
+    output: *mut c_void,
+    render: [u32; 2],
+    upscale: [u32; 2],
+) -> bool {
+    // SAFETY: the list holds the color input throughout dispatch.
+    let own = unsafe { color.GetDesc() }.Format;
+    let format = if crate::rr::typeless(own.0 as u32) {
+        crate::resource::view_format(title_color).map_or(own, |f| DXGI_FORMAT(f as i32))
+    } else {
+        own
+    };
+    menu::plain_upscale(list, color, format, output, render, upscale)
+}
+
 fn feature_matches(f: &Feature, render: [u32; 2], request: FeatureRequest) -> bool {
     f.output == request.output
         && f.quality == request.quality
@@ -2438,7 +2483,7 @@ fn ensure_sr_feature(
     }
     // A refused request can coexist with a different, prewarmed SR
     // feature. A cache hit on the refusal must leave that fallback intact.
-    if slot.refused == Some(request) {
+    if slot.waits(request, Instant::now()) {
         return (None, false);
     }
     if sr_release_enabled && sr_still_draining(&slot.idle.draining, dispatch) {
@@ -3257,14 +3302,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 }
                 let brief = last.missed_briefly(rr_brief_miss(), dispatch);
                 if (brief || !reset && menu::enabled(stale_gap)) && let Some(color) = color_res.as_ref() {
-                    // SAFETY: the list holds the color input throughout dispatch.
-                    let own = unsafe { color.GetDesc() }.Format;
-                    let format = if crate::rr::typeless(own.0 as u32) {
-                        crate::resource::view_format(title_color).map_or(own, |f| DXGI_FORMAT(f as i32))
-                    } else {
-                        own
-                    };
-                    if menu::plain_upscale(list, color, format, dlss_out, render, upscale) {
+                    if plain_upscale(list, title_color, color, dlss_out, render, upscale) {
                         if brief {
                             let plain = RR_PLAIN.fetch_add(1, Relaxed) + 1;
                             if plain <= 5 || plain.is_multiple_of(100) {
@@ -3294,32 +3332,45 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 }
             }
             let (feature, made) = ensure_sr_feature(ngx, ctx, raw, render, request, dispatch, sr_release_enabled);
-            let Some(feature) = feature else {
+            if let Some(feature) = feature {
+                let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
+                crate::cardzones::own(list, "layer: DLSS upscale");
+                let sr_reset = reset || crate::rr::switching(false);
+                let sr_reactive = bias_mask::for_dispatch(false, sr_mask, None);
+                let result = {
+                    let _held = lock();
+                    evaluate_with_history(&feature.last_evaluated, dispatch, sr_reset, |reset| {
+                        set_eval_common(&map, color, dlss_out, depth, vectors, exposure, jitter, scale, render, frame_ms, pre_exposure, reset);
+                        map.set_resource(c"DLSS.Input.Bias.Current.Color.Mask", sr_reactive.unwrap_or(std::ptr::null_mut()));
+                        // SAFETY: an open host list, a live feature and its map.
+                        unsafe { (ngx.evaluate)(raw, feature.handle as *const c_void, map.params, std::ptr::null()) }
+                    })
+                };
+                state.after_foreign(list);
+                hold_feature_on_list(list, feature);
+                evaluated_reset = result.map_err(|result| once_failed("evaluating", result)).ok();
+                if evaluated_reset.is_some() {
+                    *ctx.last_rr.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    crate::raw_shadows::took(false);
+                    crate::rr::took(false);
+                }
+            } else {
                 if made {
                     state.after_foreign(list);
                 }
-                return;
-            };
-            let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
-            crate::cardzones::own(list, "layer: DLSS upscale");
-            let sr_reset = reset || crate::rr::switching(false);
-            let sr_reactive = bias_mask::for_dispatch(false, sr_mask, None);
-            let result = {
-                let _held = lock();
-                evaluate_with_history(&feature.last_evaluated, dispatch, sr_reset, |reset| {
-                    set_eval_common(&map, color, dlss_out, depth, vectors, exposure, jitter, scale, render, frame_ms, pre_exposure, reset);
-                    map.set_resource(c"DLSS.Input.Bias.Current.Color.Mask", sr_reactive.unwrap_or(std::ptr::null_mut()));
-                    // SAFETY: an open host list, a live feature and its map.
-                    unsafe { (ngx.evaluate)(raw, feature.handle as *const c_void, map.params, std::ptr::null()) }
-                })
-            };
-            state.after_foreign(list);
-            hold_feature_on_list(list, feature);
-            evaluated_reset = result.map_err(|result| once_failed("evaluating", result)).ok();
-            if evaluated_reset.is_some() {
-                *ctx.last_rr.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                crate::raw_shadows::took(false);
-                crate::rr::took(false);
+                // The title reads its output as this frame's picture: without a
+                // feature it goes up plain.
+                let plain = color_res
+                    .as_ref()
+                    .is_some_and(|color| plain_upscale(list, title_color, color, dlss_out, render, upscale));
+                if plain {
+                    static SAID: AtomicBool = AtomicBool::new(false);
+                    if !SAID.swap(true, Relaxed) {
+                        tracing::warn!("DLSS: no Super Resolution feature; its frames go up plain until one can be made (said once)");
+                    }
+                    state.after_foreign(list);
+                    evaluated_reset = Some(reset);
+                }
             }
         }
 
@@ -3991,8 +4042,7 @@ mod tests {
             Self {
                 slot: Mutex::new(super::FeatureSlot {
                     feature: Some(std::sync::Arc::new(dummy_feature(TEST_ASKED.render, TEST_ASKED.output))),
-                    refused: None,
-                    idle: super::SrIdle::default(),
+                    ..Default::default()
                 }),
                 backoff,
                 dispatches: std::cell::Cell::new(0),
@@ -4027,7 +4077,7 @@ mod tests {
         fn sr_at(&self, dispatch: u64, now: Instant, asked: super::FeatureRequest, made: bool) -> Option<super::SrRecreate> {
             let mut slot = self.slot.lock().unwrap();
             super::sr_dispatched(&mut slot, dispatch);
-            if slot.feature.is_some() || slot.refused == Some(asked) {
+            if slot.feature.is_some() || slot.waits(asked, now) {
                 return None;
             }
             let made = made.then(|| std::sync::Arc::new(dummy_feature(asked.render, asked.output)));
@@ -4083,6 +4133,27 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_sr_is_tried_again_after_a_wait_that_grows() {
+        use super::SR_RETRY;
+        let backoff = Mutex::new(SrBackoff::new());
+        let ctx = TestCtx::empty(&backoff);
+        let mut now = Instant::now();
+        let waits = |asked, now| ctx.slot.lock().unwrap().waits(asked, now);
+        for times in [1, 2, 4, 8, 16, 16] {
+            assert!(!waits(TEST_ASKED, now));
+            ctx.sr(now, TEST_ASKED, false);
+            assert!(waits(TEST_ASKED, now + SR_RETRY * times - Duration::from_millis(1)));
+            assert!(!waits(TEST_RESIZED, now), "another request does not wait");
+            now += SR_RETRY * times;
+        }
+        // Another request begins anew, and so does one after a feature was made.
+        ctx.sr(now, TEST_RESIZED, false);
+        assert!(!waits(TEST_RESIZED, now + SR_RETRY));
+        ctx.sr(now + SR_RETRY, TEST_RESIZED, true);
+        assert!(ctx.resident_now() && !waits(TEST_RESIZED, now + SR_RETRY));
+    }
+
+    #[test]
     fn rr_idle_grace_keeps_rr_resident_except_on_tight_vram_at_native() {
         assert_eq!(super::rr_idle_grace(false), 300);
         assert_eq!(super::rr_idle_grace(true), 8);
@@ -4099,8 +4170,7 @@ mod tests {
         use super::{Relaxed, detach_idle_rr, rr_idle_grace};
         let slot = Mutex::new(super::FeatureSlot {
             feature: Some(Arc::new(dummy_feature([2560, 1440], [3840, 2160]))),
-            refused: None,
-            idle: super::SrIdle::default(),
+            ..Default::default()
         });
         let grace = rr_idle_grace(false);
         for _ in 1..grace {

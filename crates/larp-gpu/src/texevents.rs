@@ -2003,6 +2003,9 @@ struct Queue {
     /// A thread (or the arena thread, [`make_ahead`]) is making an arena:
     /// a cut short of room waits for it rather than making one of its own.
     making: bool,
+    /// When the host last refused an arena: for [`SHORT_MS`] none is asked
+    /// for, and small uploads get buffers of their own at once.
+    arena_refused: Option<std::time::Instant>,
 }
 // SAFETY: D3D12 objects are free-threaded; the arena's mapping is written
 // only by the thread that cut the piece.
@@ -2108,17 +2111,16 @@ impl Queue {
 
     /// `len` bytes of upload memory on [`PLACEMENT`], cut from the arena, or
     /// what must be made first. `made`, memory made for an earlier `Want` of
-    /// the same `len`: a buffer of its own is taken; an arena replaces the
+    /// the same `len`: a buffer of its own is taken, for any `len`; an arena replaces the
     /// current one only if that still lacks room. What is not used any more
     /// (the made arena, or the one it replaced) is handed back, to be let go
     /// after the lock.
     fn cut(&mut self, len: u64, made: Option<Made>) -> Result<(Cut, Option<Made>), Want> {
-        if len > OWN_UPLOAD {
-            return match made {
-                Some(Made::Own(buffer, data)) => Ok(((buffer, 0, data), None)),
-                _ => Err(Want::Own(len)),
-            };
-        }
+        let made = match made {
+            Some(Made::Own(buffer, data)) => return Ok(((buffer, 0, data), None)),
+            _ if len > OWN_UPLOAD => return Err(Want::Own(len)),
+            made => made,
+        };
         let len = len.next_multiple_of(PLACEMENT);
         let spare = if self.arena.as_ref().is_none_or(|a| a.used + len > ARENA) {
             match made {
@@ -2265,7 +2267,7 @@ fn upload_then_if<R>(
             return None;
         }
         #[cfg(test)]
-        if unfilled_tests::refused() {
+        if unfilled_tests::refused(matches!(want, Want::Arena)) {
             return None;
         }
         make_upload(want)
@@ -2292,6 +2294,7 @@ fn upload_then_with<R>(
             drop(gone);
             return None;
         }
+        failed |= q.arena_refused.is_some_and(|at| at.elapsed().as_millis() < u128::from(SHORT_MS));
         match q.cut(len, None) {
             Ok((cut, _)) => {
                 // Do not immediately repeat a refused allocation on the worker.
@@ -2307,8 +2310,9 @@ fn upload_then_with<R>(
             Err(want @ Want::Own(_)) => break want,
             Err(want) if !shared => break want,
             // A timed-out maker can finish alongside us. After failure take
-            // any space it supplied, without waiting or allocating again.
-            Err(Want::Arena) if failed && q.spares.is_empty() => return None,
+            // any space it supplied, without waiting. Else a buffer of just
+            // these bytes, which can still fit where an arena does not.
+            Err(Want::Arena) if failed && q.spares.is_empty() => break Want::Own(len),
             Err(Want::Arena) => match short(
                 q.spares.len(),
                 q.making,
@@ -2337,8 +2341,10 @@ fn upload_then_with<R>(
                         q.making = false;
                     }
                     if let Some(Made::Arena(arena)) = made {
+                        q.arena_refused = None;
                         gone.extend(q.keep_spare(arena));
                     } else {
+                        q.arena_refused = Some(std::time::Instant::now());
                         failed = true;
                     }
                     ARENA_MADE.notify_all();
@@ -8872,14 +8878,55 @@ mod arena_tests {
         }
 
         let mut calls = 0;
-        let miss = upload_then_with(len, true, false, |_| true, |_, _| (), |_| {
+        let miss = upload_then_with(len, true, false, |_| true, |_, _| (), |want| {
             calls += 1;
-            assert_eq!(calls, 1, "do not retry allocation");
+            match calls {
+                1 => assert!(matches!(want, Want::Arena)),
+                2 => assert!(matches!(want, Want::Own(n) if n == len)),
+                _ => panic!("do not retry allocation"),
+            }
             None
         });
         assert_eq!(miss, None);
-        assert_eq!(calls, 1);
+        assert_eq!(calls, 2);
         assert!(!with_queue(|q| q.making));
+    }
+
+    #[test]
+    fn a_small_upload_goes_up_alone_where_no_arena_can_be_made() {
+        use super::{PLACEMENT, Want, make_upload, upload_then_with, with_queue};
+
+        if super::registry_tests::run_isolated(
+            "texevents::arena_tests::a_small_upload_goes_up_alone_where_no_arena_can_be_made",
+        ) {
+            return;
+        }
+        let len = PLACEMENT + 1;
+        let sent = upload_then_with(
+            len,
+            true,
+            false,
+            |_| true,
+            // SAFETY: a live buffer.
+            |_, (buffer, at, _)| (unsafe { buffer.GetDesc() }.Width, at),
+            |want| match want {
+                Want::Arena => None,
+                Want::Own(_) => make_upload(want),
+            },
+        );
+        let (width, at) = sent.expect("the bytes go up in a buffer of their own");
+        assert!((len..ARENA).contains(&width) && at == 0);
+        assert!(with_queue(|q| q.arena.is_none() && q.spares.is_empty() && !q.making));
+        // The next one does not ask for the arena that was just refused.
+        // (Refused now: the first buffer above took its time.)
+        with_queue(|q| q.arena_refused = Some(std::time::Instant::now()));
+        let mut asked = 0;
+        let own = |want| {
+            asked += u32::from(matches!(want, Want::Arena));
+            if matches!(want, Want::Own(_)) { make_upload(want) } else { None }
+        };
+        assert!(upload_then_with(len, true, false, |_| true, |_, _| (), own).is_some());
+        assert_eq!(asked, 0);
     }
 
     #[test]

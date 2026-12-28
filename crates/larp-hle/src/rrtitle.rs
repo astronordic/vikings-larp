@@ -67,6 +67,11 @@ pub(crate) fn boot_mode(
 /// Whether DLSS Ray Reconstruction carries this boot and the raw chain can own its own memory.
 pub(crate) fn startup_backend(rr_at_start: bool) -> Result<(), &'static str> {
     backend_for(rr_at_start, larp_gpu::dlss::answers)?;
+    // A small card pauses Ray Reconstruction under pressure, and the Beer sites
+    // take the title's own denoisers away.
+    if larp_gpu::rr::card_too_small_for_beer() {
+        return Err("card_too_small");
+    }
     if larp_gpu::cardmem::share_pool_active() { Err("alias_pool_shared") } else { Ok(()) }
 }
 

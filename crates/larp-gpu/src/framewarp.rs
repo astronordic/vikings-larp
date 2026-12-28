@@ -127,7 +127,7 @@ static MAX_DEG_BITS: AtomicU32 = AtomicU32::new(DEFAULT_REACH_DEG.to_bits());
 /// F10 status line and menu text when `nvngx_latewarp.dll` is not found
 /// (it is not shipped with Tequila): one message for both, at most the
 /// status row's 74 columns.
-const MISSING_DLL: &str = "nvngx_latewarp.dll missing: Launcher -> Get Runtimes (dlss/, streamline/)";
+const MISSING_DLL: &str = "nvngx_latewarp.dll missing: Launcher -> Runtimes (dlss/, streamline/)";
 
 static LAST_NGX: AtomicBool = AtomicBool::new(false);
 static INPUT_DELAY_MS_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
@@ -3286,13 +3286,13 @@ mod tests {
     }
 
     #[test]
-    fn both_missing_dll_messages_point_to_get_runtimes() {
+    fn both_missing_dll_messages_point_to_the_runtimes_tab() {
         // Keep the legacy NGX diagnostic within the overlay column width.
         let menu = MISSING_DLL.to_owned();
         let overlay = OverlayStats { state: WarpState::MissingDll, gpu_us: 0, age_ms: 0.0, warp_deg: 0.0 }
             .status();
         assert_eq!(menu, overlay);
-        for needle in ["nvngx_latewarp.dll", "Launcher -> Get Runtimes", "dlss/", "streamline/"] {
+        for needle in ["nvngx_latewarp.dll", "Launcher -> Runtimes", "dlss/", "streamline/"] {
             assert!(menu.contains(needle), "{menu}");
         }
         assert!(menu.chars().count() <= 74, "{menu}");

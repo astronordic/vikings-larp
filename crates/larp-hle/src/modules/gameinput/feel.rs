@@ -76,7 +76,7 @@ fn entry_jump(at: usize, entry_len: usize, to: usize) -> Option<Vec<u8>> {
 }
 
 fn playstation_open() -> bool {
-    super::playstation::connected()
+    super::xbox_led::playstation_open()
 }
 
 extern "system" fn engine_lookup(class: u32) -> usize {

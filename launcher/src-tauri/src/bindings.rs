@@ -62,6 +62,9 @@ const BACKFILL_ACTIONS: &[&str] = &[
     "RightStickMouse",
 ];
 
+/// Lines only the game's own menu (F10) writes; the launcher has no control for them.
+const GAMES_OWN: &[&str] = &["AutoPadLayout", "Horn", "AircraftPitchForward", "AircraftPitchBack", "AircraftGear"];
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BindingsPayload {
@@ -85,6 +88,9 @@ pub struct Bindings {
     pub wheel_weapon_switch: bool,
     pub sprint_mode: String,
     pub keys: BTreeMap<String, Vec<String>>,
+    /// The lines of [`GAMES_OWN`] in the file, kept as they are. The page has no use for them.
+    #[serde(skip)]
+    pub others: Vec<(&'static str, String)>,
 }
 
 impl Default for Bindings {
@@ -147,6 +153,7 @@ impl Default for Bindings {
             wheel_weapon_switch: true,
             sprint_mode: "tap".to_owned(),
             keys,
+            others: Vec::new(),
         }
     }
 }
@@ -265,6 +272,18 @@ pub fn normalize_key(token: &str) -> Result<String> {
         "UP" => "Up",
         "RIGHT" => "Right",
         "DOWN" => "Down",
+        // The game's names for these; here they go by their code.
+        "SEMICOLON" => "0xBA",
+        "EQUALS" => "0xBB",
+        "COMMA" => "0xBC",
+        "MINUS" => "0xBD",
+        "PERIOD" => "0xBE",
+        "SLASH" => "0xBF",
+        "GRAVE" => "0xC0",
+        "LBRACKET" => "0xDB",
+        "BACKSLASH" => "0xDC",
+        "RBRACKET" => "0xDD",
+        "QUOTE" => "0xDE",
         _ => bail!("Unsupported key binding: {trimmed}"),
     };
     Ok(named.to_owned())
@@ -295,6 +314,7 @@ pub fn parse(text: &str) -> Result<Bindings> {
             .iter()
             .map(|&k| (k.to_owned(), Vec::new()))
             .collect(),
+        others: Vec::new(),
     };
     let mut seen_actions = std::collections::HashSet::<&'static str>::new();
     for (idx, raw_line) in text.lines().enumerate() {
@@ -376,6 +396,10 @@ pub fn parse(text: &str) -> Result<Bindings> {
             b.sprint_mode = normalize_sprint_mode(val)
                 .with_context(|| format!("bindings.ini line {line_no}: invalid SprintMode"))?
                 .to_owned();
+            continue;
+        }
+        if let Some(name) = GAMES_OWN.iter().find(|name| name.eq_ignore_ascii_case(key)) {
+            b.others.push((name, val.to_owned()));
             continue;
         }
         let Some(action) = canonical_action(key) else {
@@ -473,6 +497,9 @@ pub fn format_ini(b: &Bindings) -> String {
     out.push_str(&format!("VehicleAutoCenter = {}\n", b.vehicle_auto_center));
     out.push_str(&format!("NativeActions = {}\n", u8::from(b.native_actions)));
     out.push_str(&format!("WheelWeaponSwitch = {}\n", u8::from(b.wheel_weapon_switch)));
+    for (name, value) in &b.others {
+        out.push_str(&format!("{name} = {value}\n"));
+    }
 
     let write_action = |out: &mut String, action: &str, write_none: bool| {
         if let Some(list) = b.keys.get(action)
@@ -547,6 +574,39 @@ pub fn load(path: &Path) -> Result<BindingsPayload> {
     }
 }
 
+impl Bindings {
+    /// `disk` with what differs between `base`, the bindings the page was given, and `self`, what it has now.
+    fn onto(self, base: &Bindings, mut disk: Bindings) -> Bindings {
+        macro_rules! changed {
+            ($($field:ident),*) => { $(if self.$field != base.$field { disk.$field = self.$field; })* };
+        }
+        changed!(
+            sensitivity, native_aim, aim_sensitivity, invert_y, menu_mouse, prompts, keyboard_driving,
+            vehicle_auto_center, native_actions, wheel_weapon_switch, sprint_mode
+        );
+        for (action, list) in self.keys {
+            if base.keys.get(&action) != Some(&list) {
+                disk.keys.insert(action, list);
+            }
+        }
+        disk
+    }
+}
+
+/// Writes only what the page changed since it was given `base`: the game's own menu writes the file too.
+pub fn save_changes(path: &Path, base: &Bindings, bindings: Bindings) -> Result<BindingsPayload> {
+    let clean = validate_and_normalize(bindings)?;
+    let disk = load(path)?;
+    let mut new = if disk.exists { clean.onto(base, disk.bindings.clone()) } else { clean };
+    // Without this line the game turns its on-foot layout off once a key differs from the stock
+    // ones: what it was is written down.
+    let line = GAMES_OWN[0];
+    if new.others.iter().all(|(name, _)| *name != line) && disk.bindings.keys == Bindings::default().keys {
+        new.others.insert(0, (line, "1".to_owned()));
+    }
+    save(path, new)
+}
+
 pub fn save(path: &Path, bindings: Bindings) -> Result<BindingsPayload> {
     let clean = validate_and_normalize(bindings)?;
     let ini = format_ini(&clean);
@@ -575,6 +635,61 @@ mod tests {
         assert!(text.contains("A = Shift, Enter"));
         let parsed = parse(&text).expect("default ini should parse cleanly");
         assert_eq!(parsed, def);
+    }
+
+    #[test]
+    fn a_file_the_game_wrote_is_read_and_keeps_the_lines_of_its_own_menu() {
+        let text = "MoveUp = W\nautopadlayout = 0\nHorn = N, B\nAircraftPitchForward = Shift\nAircraftPitchBack = Ctrl\nAircraftGear = none\nQuickThrow = Semicolon\nDive = RBracket\n";
+        let parsed = parse(text).unwrap();
+        assert_eq!((&parsed.keys["QuickThrow"][..], &parsed.keys["Dive"][..]), (&["0xBA".to_owned()][..], &["0xDD".to_owned()][..]));
+        assert!(!parsed.keys.contains_key("Horn"));
+        let saved = format_ini(&validate_and_normalize(parsed.clone()).unwrap());
+        for line in ["AutoPadLayout = 0\n", "Horn = N, B\n", "AircraftPitchForward = Shift\n", "AircraftPitchBack = Ctrl\n", "AircraftGear = none\n"] {
+            assert!(saved.contains(line), "{line}");
+        }
+        assert_eq!(parse(&saved).unwrap(), parsed);
+        assert!(parse("Hrn = G\n").is_err());
+    }
+
+    #[test]
+    fn a_save_keeps_what_the_game_changed_meanwhile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("bindings.ini");
+        let base = save(&path, Bindings::default()).unwrap().bindings;
+        // F10 during a game.
+        let text = fs::read_to_string(&path).unwrap().replace("AimSensitivity = 0.0015", "AimSensitivity = 0.002");
+        fs::write(&path, text.replace("Y = F\n", "Y = T\n") + "Horn = B\n").unwrap();
+        // Then one key in the launcher, which still has the old file.
+        let mut page = base.clone();
+        page.keys.insert("Dive".into(), vec!["z".into()]);
+        let saved = save_changes(&path, &base, page.clone()).unwrap().bindings;
+        assert_eq!((saved.aim_sensitivity, &saved.keys["Y"][0][..], &saved.keys["Dive"][0][..]), (0.002, "T", "Z"));
+        // The file had a key of its own already, so the game's on-foot layout was off and stays off.
+        assert_eq!(saved.others, [("Horn", "B".to_owned())]);
+        assert_eq!(load(&path).unwrap().bindings, saved);
+        // A file that does not read is left alone.
+        fs::write(&path, "Hrn = G\n").unwrap();
+        assert!(save_changes(&path, &base, page.clone()).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "Hrn = G\n");
+        fs::remove_file(&path).unwrap();
+        assert_eq!(save_changes(&path, &base, page).unwrap().bindings.keys["Dive"], ["Z"]);
+    }
+
+    #[test]
+    fn the_first_key_changed_here_keeps_the_games_on_foot_layout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("bindings.ini");
+        let layout = |b: &Bindings| b.others.iter().find(|(name, _)| *name == "AutoPadLayout").map(|(_, v)| v.clone());
+        let mut page = Bindings::default();
+        page.keys.insert("Dive".into(), vec!["Z".into()]);
+        // With a stock file that has no such line, and with none at all.
+        let base = save(&path, Bindings::default()).unwrap().bindings;
+        assert_eq!(layout(&save_changes(&path, &base, page.clone()).unwrap().bindings).as_deref(), Some("1"));
+        fs::remove_file(&path).unwrap();
+        assert_eq!(layout(&save_changes(&path, &base, page.clone()).unwrap().bindings).as_deref(), Some("1"));
+        // Turned off in F10, it stays off.
+        fs::write(&path, "AutoPadLayout = 0\n").unwrap();
+        assert_eq!(layout(&save_changes(&path, &base, page).unwrap().bindings).as_deref(), Some("0"));
     }
 
     #[test]

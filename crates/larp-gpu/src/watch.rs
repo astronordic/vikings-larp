@@ -2253,6 +2253,10 @@ fn protect(g: &mut Guards, from: usize, to: usize) {
 /// block at another address of the same bytes can be written through it
 /// unseen. Such blocks are noted written (no protection changes: they stay
 /// read-only, and their next check reports them and guards the new view).
+///
+/// So are the new view's own blocks that a refresh guarded between its
+/// mapping and now: the view was not told of then, so no other address of
+/// their bytes was found to guard with them.
 pub(crate) fn views_mapped(at: usize, len: usize) {
     if len == 0 {
         return;
@@ -2266,15 +2270,18 @@ pub(crate) fn views_mapped(at: usize, len: usize) {
     if g.clean.is_empty() {
         return;
     }
-    crate::titleviews::aliases_of_range(at, len, MANY_VIEWS, |a| {
-        let block = a / BLOCK;
+    let mut own = Vec::new();
+    g.protected.for_each(at / BLOCK, at.saturating_add(len).div_ceil(BLOCK), |block| own.push(block));
+    let mut written = |block: usize| {
         if g.protected.contains(&block) && g.clean.remove(&block) {
             PUBLISHED.clear(block);
             g.dirty.insert(block);
             bump_region_epochs(block * BLOCK, (block + 1) * BLOCK);
             ALIASES[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
-    });
+    };
+    own.into_iter().for_each(&mut written);
+    crate::titleviews::aliases_of_range(at, len, MANY_VIEWS, |a| written(a / BLOCK));
 }
 
 /// Whether every block of `[at, at + len)` is one we made read-only
@@ -3286,7 +3293,20 @@ pub fn title_memory_remapped(at: usize, len: usize) {
     crate::finals::remapped(at, len);
     #[cfg(feature = "diagnostics")]
     let _counted = crate::vmcalls::remapped(len);
-    unguarded(at, len);
+    unguarded(at, len, false);
+}
+
+/// [`title_memory_remapped`] for `[at, at + len)` of a view that is mapped
+/// already (committed, and not told of yet: [`crate::title_memory_view`]).
+/// A refresh on another thread can have guarded a block of it since; that
+/// block gets its write access back before its guard is forgotten. Read-only
+/// with no note, the title's next write to it would be a fault that no
+/// handler takes.
+pub fn title_memory_mapped(at: usize, len: usize) {
+    crate::finals::remapped(at, len);
+    #[cfg(feature = "diagnostics")]
+    let _counted = crate::vmcalls::remapped(len);
+    unguarded(at, len, true);
 }
 
 /// The runtime takes the view over title memory `[at, at + len)` away and
@@ -3296,14 +3316,28 @@ pub fn title_memory_remapped(at: usize, len: usize) {
 /// bytes show does not change, for the title or for the card: no placed
 /// texture arrives or goes. Only the protection is the new view's, read-write: the
 /// guards there are given up, and the views the runtime told us of are
-/// forgotten until it tells them again. Called before the view goes.
+/// forgotten until it tells them again. Called before the view goes, and
+/// once more when it is gone, for a guard armed in between.
 pub fn title_memory_view_again(at: usize, len: usize) {
-    unguarded(at, len);
+    unguarded(at, len, false);
+}
+
+/// What a copy's refresh asks of view memory `[at, at + len)`: its pages
+/// written since it was last asked, guarded again. For the tests of the
+/// runtime's changes of mapping (`larp_hle` xmem), which are in another
+/// crate.
+#[doc(hidden)]
+pub fn title_memory_refreshed(at: usize, len: usize) -> Option<Vec<usize>> {
+    let mut written = Vec::new();
+    let (now, _) = writes_guarded_into(at, at.saturating_add(len), &mut Snapshot::plain(&mut written))?;
+    Some(written.into_iter().filter(|&(_, asked)| asked == now).map(|(page, _)| page * PAGE).collect())
 }
 
 /// [`title_memory_remapped`] and [`title_memory_view_again`]: the views
-/// told of `[at, at + len)` are forgotten and its guards given up.
-fn unguarded(at: usize, len: usize) {
+/// told of `[at, at + len)` are forgotten and its guards given up. `open`:
+/// what is mapped there stays, so its guarded blocks are made read-write
+/// first, under the locks a guard is armed under.
+fn unguarded(at: usize, len: usize, open: bool) {
     if len == 0 {
         return;
     }
@@ -3311,6 +3345,11 @@ fn unguarded(at: usize, len: usize) {
     let range = first..last;
     let _stripes = lock_block_stripes(at, at.saturating_add(len));
     let mut g = guards_mut();
+    if open {
+        let mut armed = Vec::new();
+        g.protected.for_each(first, last, |block| armed.push(block));
+        open_blocks(armed);
+    }
     crate::titleviews::views_gone(at, len);
     PUBLISHED.clear_range(first, last);
     bump_region_epochs(at, at.saturating_add(len));
@@ -3948,7 +3987,7 @@ mod watch_tests {
 
     impl Drop for MappedView {
         fn drop(&mut self) {
-            unguarded(self.base, self.len);
+            unguarded(self.base, self.len, false);
             let first = self.base / PAGE;
             let last = (self.base + self.len).div_ceil(PAGE);
             journal_clear_range(first, last);
