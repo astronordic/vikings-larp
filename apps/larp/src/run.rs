@@ -2,10 +2,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
-use crate::{Console, Unimplemented};
-
-#[path = "gi_ultra.rs"]
-mod gi_ultra;
+use crate::{Console, Unimplemented, gi_ultra};
 
 // Match title_opt's defaults and explicit switches. Verification alone does not
 // enable the cache, and turning off all four bit-exact defaults skips install.

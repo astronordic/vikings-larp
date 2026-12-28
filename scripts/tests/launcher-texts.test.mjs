@@ -10,17 +10,17 @@ registerHooks({
 })
 const source = new URL('../../launcher/src/', import.meta.url)
 const load = name => import(new URL(name, source))
-const locales = readdirSync(new URL('locales/tequila/', source)).map(name => name.slice(0, -3))
+const locales = readdirSync(new URL('i18n/locales/tequila/', source)).map(name => name.slice(0, -3))
 const texts = async lang => ({
-  ...(await load(`locales/${lang}.ts`)).default,
-  ...(await load(`locales/tequila/${lang}.ts`)).default,
+  ...(await load(`i18n/locales/${lang}.ts`)).default,
+  ...(await load(`i18n/locales/tequila/${lang}.ts`)).default,
 })
 const places = text => [...text.matchAll(/\{\d+\}/g)].map(String).sort().join()
 
 test('a translation has the places for values of its key', async () => {
   assert.equal(locales.length, 14)
   for (const lang of locales) {
-    for (const [key, text] of Object.entries((await load(`locales/tequila/${lang}.ts`)).default)) {
+    for (const [key, text] of Object.entries((await load(`i18n/locales/tequila/${lang}.ts`)).default)) {
       assert.deepEqual([...new Set(places(text).split(','))], [...new Set(places(key).split(','))], `${lang}: ${key}`)
     }
   }
@@ -41,7 +41,7 @@ test('the labels and descriptions of the settings pages are in Brazilian Portugu
       else visit(item)
     }
   }
-  const controls = await load('controls.ts')
+  const controls = await load('data/controls.ts')
   visit(Object.values(controls))
   Object.values(controls.friendlyDescriptions).forEach(need)
   Object.values(controls.runtimeHighlights).forEach(need)
@@ -66,7 +66,7 @@ Object.assign(globalThis, {
 })
 
 test('a text without a translation is never translated in part', async () => {
-  const { setLanguage, translateString } = await load('i18n.ts')
+  const { setLanguage, translateString } = await load('i18n/i18n.ts')
   for (const lang of locales) {
     await setLanguage(lang)
     // "{0} / {1}", "{0} · {1}" and "Frame Gen {0}" are texts; the marks around the values are Arabic's.
@@ -77,7 +77,7 @@ test('a text without a translation is never translated in part', async () => {
 })
 
 test('texts made of several sentences are in Brazilian Portuguese to the end', async () => {
-  const { setLanguage, translateError, translateString } = await load('i18n.ts')
+  const { setLanguage, translateError, translateString } = await load('i18n/i18n.ts')
   await setLanguage('pt-BR')
   const values = 'Auto uses the Intel P+E cores values: 8 Subrender Workers, Async Compute Off.'
   const hint = 'It came from DLSS / Frame Generation: turn off Built-in MFG-Unlocker or Frame Generation and update your NVIDIA driver.'
@@ -99,14 +99,14 @@ test('texts made of several sentences are in Brazilian Portuguese to the end', a
 })
 
 test('the causes of an error do not keep it in English', async () => {
-  const { setLanguage, translateError } = await load('i18n.ts')
+  const { setLanguage, translateError } = await load('i18n/i18n.ts')
   await setLanguage('pt-BR')
   assert.equal(translateError('Opening the mods folder: Acesso negado. (os error 5)'), 'Abrindo a pasta de mods: Acesso negado. (os error 5)')
   assert.equal(translateError('Not a text: Opening the mods folder'), 'Not a text: Opening the mods folder')
 })
 
 test('a value inside a text is translated when it is a text of its own', async () => {
-  const { setLanguage, translateString } = await load('i18n.ts')
+  const { setLanguage, translateString } = await load('i18n/i18n.ts')
   await setLanguage('pt-BR')
   const known = await texts('pt-BR')
   assert.equal(translateString(' 6 runtimes missing '), ' 6 runtimes faltando ')

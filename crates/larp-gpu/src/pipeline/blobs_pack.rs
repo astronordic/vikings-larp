@@ -13,7 +13,6 @@ use larp_pipeline::packfile::{PackfileOptions, PackfileStore, ReadOutcome, Write
 
 use super::make;
 
-#[path = "disk.rs"]
 pub(crate) mod disk;
 
 const PACK_NAME: &str = "blobs";

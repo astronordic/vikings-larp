@@ -1,5 +1,5 @@
 Licence texts of the libraries built into vikings-larp.exe and vikings-larp-launcher.exe.
-Made by scripts/third-party-licenses.py.
+Made by scripts/release/third-party-licenses.py.
 
 The unchanged sources of the libraries under the Mozilla Public License 2.0:
 option-ext 0.2.0: https://crates.io/crates/option-ext/0.2.0

@@ -101,7 +101,7 @@ In addition to Tequila's own development (**recompdev**, **Xmarc**), Tequila bui
 - **D3D12 Memory Allocator (D3D12MA)** by **AMD** (MIT): GPU memory allocation backend (see `licenses/D3D12MA-LICENSE.txt` and `licenses/D3D12MA-NOTICES.txt`).
 - **Unbounded** (The Unbounded Project Authors), SIL Open Font License 1.1: launcher and in-game overlay display type (see `licenses/Unbounded-LICENSE.txt`).
 - **Archivo** (The Archivo Project Authors), SIL Open Font License 1.1, and **Yellowtail** (Astigmatic), Apache License 2.0: launcher type (see `licenses/Archivo-LICENSE.txt` and `licenses/Yellowtail-LICENSE.txt`).
-- **FidelityFX CAS**, **FidelityFX FSR** (RCAS) and **addrlib** by **AMD** (MIT): sharpening (`crates/larp-gpu/src/sharpen.rs`) and texture layouts (`crates/larp-formats/src/texture.rs`; see `licenses/AMD-LICENSE.txt`).
+- **FidelityFX CAS**, **FidelityFX FSR** (RCAS) and **addrlib** by **AMD** (MIT): sharpening (`crates/larp-gpu/src/upscaling/sharpen.rs`) and texture layouts (`crates/larp-formats/src/texture.rs`; see `licenses/AMD-LICENSE.txt`).
 - **NVIDIA Image Scaling** by **NVIDIA** (MIT): sharpening (see `licenses/NIS-LICENSE.txt`).
 - **Opus** 1.5.2 by **Xiph.Org** and contributors (BSD-3-Clause): audio decoding (see `licenses/Opus-LICENSE.txt`).
 - **libdeflate** 1.27 by **Eric Biggers** (MIT): decompression (see `licenses/libdeflate-LICENSE.txt`).

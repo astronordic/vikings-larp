@@ -18,177 +18,79 @@
 #[cfg(not(all(windows, target_arch = "x86_64")))]
 compile_error!("vikings-larp is made for 64-bit Windows on x86-64 only");
 
-mod submitzones;
-mod submitahead;
-pub mod framewaits;
-pub mod abtest;
+mod api;
+mod backend;
+mod title_memory;
+mod card_memory;
+mod buffers;
+mod textures;
+mod drawing;
+mod raytracing;
+mod upscaling;
+mod presentation;
+mod diagnostics;
+
+// Every module keeps its short path (`crate::<module>`), whatever its folder.
+pub use api::{
+    console, descriptor, device, dxgi, fence, list, object, query, queue, resource, root, rootsize,
+    signature,
+};
+pub use backend::nvprofile;
+pub(crate) use backend::{
+    allocators, barriers, cache_space, drivercache, host, nvapi, perf_flags, queues, renderopt,
+    safecopy, submitahead, vendor, w4,
+};
+pub use title_memory::{pager, pieces, regions, streamed, wcdemand, wcheap};
+pub(crate) use title_memory::{finals, memory, titleviews, watch};
+pub use card_memory::cardmem;
+pub(crate) use card_memory::{
+    card_pool, copyslab, depthmem, directslab, heaps, hostmem, ownedslab, poolheap, ramtrim, refill,
+    residency, sparse, staging, texheap, texslab,
+};
+pub use buffers::{copyback, heapfeed, slotfree, tablefill};
+pub(crate) use buffers::{
+    bufahead, bufobj, byteviews, fillclose, hairtables, halves, heapahead, shadow,
+};
+pub use textures::{mips, texevents, texture_policy};
+pub(crate) use textures::{
+    coldtargets, depthahead, detile_gpu, formatviews, keptagain, mip_bias, sampler, texture,
+    untile_sw4kb,
+};
+pub(crate) use drawing::{bubbles, cullfirst, draw, indirect, primitive, uber_guard, viking_drop};
+pub use raytracing::{bvh, rrraw};
+pub(crate) use raytracing::{raw_shadows, rrdecode, rrhit, rt};
+pub use upscaling::{dlss, rr, sharpen};
+pub use presentation::{dlssfg, frame, framewaits, framewarp, hdr, overlay, reflex, streamline};
+pub(crate) use presentation::{cardawake, hudless, pacing, planes, tickhold, tonemap};
+pub use diagnostics::{abtest, capture, cardzones, cutlog};
+pub(crate) use diagnostics::{
+    again, askwhy, culltrace, kernelcalls, made, pix, rtmiss, shown, shows, stall, submitzones,
+    uber_dump, vmcalls,
+};
 #[cfg(feature = "aftermath")]
-mod aftermath;
-mod again;
-mod allocators;
-mod askwhy;
-mod texheap;
-mod texslab;
+pub(crate) use diagnostics::aftermath;
+#[cfg(feature = "diagnostics")]
+pub use diagnostics::{passrec, tableslots};
+#[cfg(feature = "diagnostics")]
+pub(crate) use diagnostics::{
+    constcheck, copystat, loopreport, nullviews, passes, pickwatch, skinstat, texlevels, writers,
+};
 #[cfg(test)]
-mod testwarp;
-mod coldtargets;
-mod barriers;
-mod bubbles;
-pub(crate) mod bufahead;
-mod byteviews;
-pub(crate) mod card_pool;
-mod cardawake;
-pub(crate) mod copyslab;
-mod cullfirst;
-mod culltrace;
-pub(crate) mod directslab;
-pub(crate) mod heapahead;
-pub(crate) mod hudless;
-pub(crate) mod nvapi;
-pub mod nvprofile;
-pub(crate) mod pacing;
-pub(crate) mod ramtrim;
-pub(crate) mod raw_shadows;
-pub(crate) mod rrdecode;
-pub(crate) mod rrhit;
+pub(crate) use diagnostics::testwarp;
+
 /// Beer RR: whether the title's reflections run at full render resolution.
 pub use rrhit::set_full_res_reflections;
-// Beer RR (`LARP_RR_RAW_TITLE=beer`, off by default): driven by the draw path and
-// the DLSS evaluate. The surface guide layers and the hooks/full title modes are
-// not wired in Tequila, so parts of the module stay unused.
-pub mod rrraw;
-mod pix;
-mod made;
-mod heaps;
-mod refill;
-mod sparse;
-pub mod cardmem;
-pub(crate) mod cache_space;
-mod hostmem;
-mod depthahead;
-mod poolheap;
-mod ownedslab;
-pub(crate) mod tonemap;
-pub mod heapfeed;
-/// What ends the host's render passes, counted.
-#[cfg(feature = "diagnostics")]
-mod passes;
-pub mod pager;
-pub mod pieces;
-/// Streamed mip levels on the card, under handles (in the title's memory's place).
-pub mod mips;
-mod detile_gpu;
-mod bufobj;
-/// The title's freed view slots, held back from its pool while lists in flight can name them.
-pub mod slotfree;
-/// Diagnostics: what each host descriptor shows, and those that show a destroyed object.
-mod shows;
-/// Diagnostics: when each picture goes to the screen, the generated ones included.
-mod shown;
-/// Diagnostics: the slots a material's texture-index table names, by what each names.
-#[cfg(feature = "diagnostics")]
-pub mod tableslots;
-pub mod bvh;
-pub mod dlss;
-pub mod dlssfg;
-pub mod framewarp;
-pub mod rr;
-pub(crate) mod mip_bias;
-pub mod capture;
-pub mod console;
-pub mod copyback;
-#[cfg(feature = "diagnostics")]
-mod constcheck;
-#[cfg(feature = "diagnostics")]
-pub mod passrec;
-#[cfg(feature = "diagnostics")]
-mod copystat;
 /// The diagnostics build's counting allocator, for the binary to wrap its
 /// own in.
 #[cfg(feature = "diagnostics")]
 pub use copystat::Counting;
-pub mod descriptor;
-pub mod device;
-mod draw;
-mod drivercache;
-pub mod dxgi;
-pub mod fence;
-pub mod frame;
-pub mod hdr;
-mod finals;
-pub mod cardzones;
-mod fillclose;
-mod formatviews;
-mod hairtables;
-mod halves;
-mod host;
-mod indirect;
-pub mod list;
-#[cfg(feature = "diagnostics")]
-mod loopreport;
-pub mod object;
-pub mod overlay;
-mod perf_flags;
 pub mod pipeline;
-mod primitive;
-pub mod query;
-pub mod queue;
-mod queues;
-pub mod reflex;
-pub mod streamline;
-pub mod regions;
-mod residency;
-pub mod resource;
-pub mod root;
-pub mod rootsize;
-mod renderopt;
-mod rt;
-mod rtmiss;
-mod sampler;
 pub mod shader_cache;
 pub mod shader_links;
 pub mod shader_replace;
-pub mod sharpen;
-mod memory;
-mod shadow;
-mod safecopy;
-mod staging;
-#[cfg(feature = "diagnostics")]
-mod nullviews;
-#[cfg(feature = "diagnostics")]
-mod skinstat;
-pub mod signature;
-pub mod texevents;
-pub mod texture_policy;
-#[cfg(feature = "diagnostics")]
-mod pickwatch;
-#[cfg(feature = "diagnostics")]
-mod texlevels;
-mod texture;
-mod titleviews;
-mod planes;
-pub mod cutlog;
-mod kernelcalls;
-mod depthmem;
-mod tickhold;
-mod stall;
 #[cfg(feature = "diagnostics")]
 pub use stall::ticks;
-pub mod streamed;
-pub(crate) mod keptagain;
-pub mod tablefill;
-pub(crate) mod uber_dump;
-pub(crate) mod uber_guard;
 pub(crate) mod uber_spec;
-pub(crate) mod untile_sw4kb;
-pub(crate) mod viking_drop;
-mod vmcalls;
-pub(crate) mod w4;
-mod watch;
-pub mod wcheap;
-pub mod wcdemand;
-#[cfg(feature = "diagnostics")]
-mod writers;
 
 pub use draw::world_drawn_for;
 pub use host::{

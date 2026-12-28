@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2.2 (2026-12-28)
+
+**Nothing changes in the game or the launcher.** Your prepared shaders, converted textures, saves and settings are kept.
+
+- The source is reorganized: modules are grouped by subject, the largest files are split, and the launcher page, scripts and documents have folders of their own. `docs/development/architecture.md` describes the layout.
+- Log targets carry the new folders: a filter such as `LARP_LOG=larp_gpu::host=debug` is now `LARP_LOG=larp_gpu::backend::host=debug`.
+
 ## v0.2.1 (2026-12-28)
 
 **A few shaders are prepared once more** because they were corrected, and the list of prepared pipelines is made anew. The first start takes a little longer.

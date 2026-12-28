@@ -3,36 +3,22 @@
 #[cfg(not(all(windows, target_arch = "x86_64")))]
 compile_error!("vikings-larp runs only on 64-bit Windows with an x86-64 processor");
 
-mod bindings;
-mod budget;
-mod config;
-mod crash;
-mod cpu_profile;
-mod discord_rpc;
-mod game_state;
-mod hardware;
-mod migrate;
-mod mods;
-mod pcsetup;
+mod game;
+mod configuration;
+mod system;
+mod services;
+
+// Every module keeps its short path (`crate::<module>`), whatever its folder.
+pub(crate) use game::{crash, game_state, mods, process};
+pub(crate) use configuration::{bindings, config, migrate, settings, share};
+pub(crate) use system::{budget, cpu_profile, hardware, pcsetup, runtimes};
+pub(crate) use services::{discord_rpc, startup, support, updater};
+
 mod platform {
     pub(crate) mod windows;
     pub(crate) use windows::{close, dll_search, reopen, restarted};
 }
 
-#[cfg(not(test))]
-mod process;
-#[cfg(test)]
-mod process {
-    // Keep launch regressions next to the private command builder in test builds.
-    include!("process.rs");
-    mod tests_launch;
-}
-mod runtimes;
-mod settings;
-mod share;
-mod startup;
-mod support;
-mod updater;
 
 use std::{
     fs,
@@ -662,7 +648,7 @@ fn hide(window: &tauri::Window, state: &Launcher) {
 #[cfg(test)]
 fn translated(language: &str, key: &str) -> bool {
     let entry = format!("  {}: ", serde_json::to_string(key).unwrap());
-    let locales = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/locales");
+    let locales = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/i18n/locales");
     [locales.join("tequila"), locales].iter().any(|folder| {
         let text = fs::read_to_string(folder.join(format!("{language}.ts"))).unwrap();
         text.lines().any(|line| line.starts_with(&entry) || with_values(line, key))

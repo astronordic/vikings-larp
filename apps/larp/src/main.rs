@@ -10,33 +10,25 @@ extern crate larp_core;
 #[cfg(not(all(windows, target_arch = "x86_64")))]
 compile_error!("vikings-larp is made for 64-bit Windows on x86-64 only");
 
+mod commands;
+mod streaming;
+mod limits;
+mod threading;
+mod world;
+mod visuals;
+
+// Every module keeps its short path (`crate::<module>`), whatever its folder.
+pub(crate) use commands::{census, shader, translate};
+pub(crate) use streaming::{copyback, heap_events, mips, pieces};
+pub(crate) use limits::{instance_room, poolfix, poolfull, record_room};
+pub(crate) use threading::{jobpool, subrender, thread_policy, title_opt};
+pub(crate) use world::{rain, tree_keys, tree_quality, vehfree, vehlock, weather};
+pub(crate) use visuals::{first_person_fov, gi_ultra, hair};
+
 mod agility;
-mod census;
-mod copyback;
-mod first_person_fov;
-mod hair;
-mod heap_events;
 mod hooks;
-mod instance_room;
-mod jobpool;
-mod mips;
 mod mods;
-mod pieces;
-mod poolfix;
-mod poolfull;
-mod rain;
-mod record_room;
 mod run;
-mod shader;
-mod subrender;
-mod thread_policy;
-mod title_opt;
-mod translate;
-mod tree_keys;
-mod tree_quality;
-mod vehfree;
-mod vehlock;
-mod weather;
 
 use std::path::PathBuf;
 

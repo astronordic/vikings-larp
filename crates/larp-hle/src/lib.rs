@@ -15,40 +15,24 @@
 #[macro_use]
 extern crate larp_core;
 
-// The fixed camera flight of scripts/bench.py (`LARP_BENCH_ROUTE=flight`, off by default).
-pub mod benchroute;
-// Adapted from larp-more-better v0.6.3 (GPL-3.0-or-later): guards freed composite child
-// entities against null-vtable dereferences (`LARP_CHILD_GUARD=0` disables).
-pub mod crashguard;
-pub mod firstperson;
+mod controls;
+mod guards;
+mod world;
+mod raytracing;
+mod performance;
+
+// Every module keeps its short path (`crate::<module>`), whatever its folder.
+pub use controls::{firstperson, mapmark, mouselook, native_actions, vehicle, viewwatch};
+pub use guards::{crashguard, recguard, repairguard, spatial_fallback};
+pub use world::{population, rainrange, water_order};
+pub use raytracing::{rrtitle, rtultra};
+pub use performance::{benchroute, joinwake};
+
 mod host;
-pub mod joinwake;
-pub mod mapmark;
 pub mod modules;
-pub mod mouselook;
-pub mod native_actions;
-pub mod population;
 mod registry;
-pub mod rainrange;
-// Adapted from larp-more-better v0.6.3 (GPL-3.0-or-later): stops the title's 16-bit record-set
-// cap truncation from writing below its buffer (`LARP_RECSET_GUARD=1|report|0`).
-pub mod recguard;
-// Adapted from larp-more-better v0.8.1 (Beer, GPL-3.0-or-later): `LARP_RR_RAW_TITLE=beer` boot
-// arm for raw reflections under DLSS RR (off by default; every refusal leaves the stock path).
-pub mod rrtitle;
-pub mod repairguard;
-// Adapted from larp-more-better v0.6.3 (GPL-3.0-or-later): always-on Q3 ray-tracing guards (NaN
-// roughness/remap vectors, SR_UPSCALE/GI tier sync, SR_DESTROY double free) and opt-in RT tuning.
-pub mod rtultra;
 pub mod runtime;
 pub mod settings;
-// Ported from larpcity/larp v1.3.0 (#3179): rescues the title's spatial audio setup when the
-// default endpoint refuses it, which otherwise leaves the game silent.
-pub mod spatial_fallback;
-pub mod vehicle;
-pub mod viewwatch;
-// From larp-more-better v0.8.1 (GPL-3.0-or-later): the ripples and foam of small waters in order.
-pub mod water_order;
 
 pub use host::HostPolicy;
 pub use registry::{HleExport, HleModule, registry};

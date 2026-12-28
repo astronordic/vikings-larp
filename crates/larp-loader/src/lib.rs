@@ -21,29 +21,23 @@
 //!    point on a thread with the stack size the image asks for; from then
 //!    on, pass every thread start and end on to the attached images.
 
-pub mod callhook;
-mod console_insn;
-mod crash;
-mod frame_batch_take;
-mod kind_lookup_guard;
-mod parachute_guard;
-mod script_guard;
-mod detour;
-pub mod ps5_rumble;
-pub mod vehicle_notch;
-mod hooks;
-pub mod prepare;
-mod after;
-mod relocate;
-mod replay;
-pub mod resolve;
-mod stacks;
-mod threads;
-mod thunks;
-mod tls;
+mod image;
+mod patching;
+mod guards;
+mod faults;
+mod ps5;
+
+// Every module keeps its short path (`crate::<module>`), whatever its folder.
+pub use image::{prepare, resolve};
+pub(crate) use image::{relocate, threads, thunks, tls, windows};
 #[cfg(feature = "diagnostics")]
-mod tls_watch;
-mod windows;
+pub(crate) use image::tls_watch;
+pub use patching::callhook;
+pub(crate) use patching::{after, detour, hooks, replay};
+pub(crate) use guards::{frame_batch_take, kind_lookup_guard, parachute_guard, script_guard};
+pub(crate) use faults::{console_insn, crash, stacks};
+pub use ps5::{ps5_rumble, vehicle_notch};
+
 
 pub use crash::{
     locate, log_crash, log_crashes_to, note_title_output, report_crashes, report_unhandled,

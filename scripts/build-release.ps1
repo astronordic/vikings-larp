@@ -175,7 +175,7 @@ function Join-RustFlags([string]$Repo, [string[]]$Flags) {
 }
 
 # One digest over the sorted (relative name, NUL, SHA-256) records of the shader pack, as the launcher works
-# it out (launcher/src-tauri/src/pcsetup.rs, shader_fingerprint_with).
+# it out (launcher/src-tauri/src/system/pcsetup.rs, shader_fingerprint_with).
 function Get-ShaderPackDigest([Collections.IDictionary]$Files, [string[]]$Names) {
     [Array]::Sort($Names, [StringComparer]::Ordinal)
     $sha = [Security.Cryptography.SHA256]::Create()
@@ -441,18 +441,18 @@ $copies = [ordered]@{
     'README.md' = 'README.md'
     'CHANGELOG.md' = 'CHANGELOG.md'
     'scripts/get-runtimes.ps1' = 'scripts\get-runtimes.ps1'
-    # Written by scripts\third-party-licenses.py after a change of dependencies.
+    # Written by scripts\release\third-party-licenses.py after a change of dependencies.
     'licenses/THIRD-PARTY.txt' = 'licenses\THIRD-PARTY.txt'
     'licenses/D3D12MA-LICENSE.txt' = 'crates\larp-gpu\d3d12ma\LICENSE.txt'
     'licenses/D3D12MA-NOTICES.txt' = 'crates\larp-gpu\d3d12ma\NOTICES.txt'
     'licenses/VI-Ultrawide-CREDITS.txt' = 'crates\larp-ultrawide\CREDITS.txt'
     'licenses/AMD-LICENSE.txt' = 'crates\larp-gpu\LICENSE-AMD.txt'
-    'licenses/NIS-LICENSE.txt' = 'crates\larp-gpu\src\nis\LICENSE.txt'
+    'licenses/NIS-LICENSE.txt' = 'crates\larp-gpu\src\upscaling\nis\LICENSE.txt'
     'licenses/Opus-LICENSE.txt' = 'third-party\opus-1.5.2\COPYING'
     'licenses/libdeflate-LICENSE.txt' = 'third-party\libdeflate-1.27\COPYING'
-    'licenses/Unbounded-LICENSE.txt' = 'launcher\src\fonts\OFL-Unbounded.txt'
-    'licenses/Archivo-LICENSE.txt' = 'launcher\src\fonts\OFL.txt'
-    'licenses/Yellowtail-LICENSE.txt' = 'launcher\src\fonts\LICENSE-Yellowtail.txt'
+    'licenses/Unbounded-LICENSE.txt' = 'launcher\src\assets\fonts\OFL-Unbounded.txt'
+    'licenses/Archivo-LICENSE.txt' = 'launcher\src\assets\fonts\OFL.txt'
+    'licenses/Yellowtail-LICENSE.txt' = 'launcher\src\assets\fonts\LICENSE-Yellowtail.txt'
 }
 
 # A release folder where someone installed runtimes or copied personal data is in use.
@@ -571,7 +571,7 @@ try {
 
     $setup = $null
     if ($makensis) {
-        $nsi = Join-Path $PSScriptRoot 'vikings-larp-setup.nsi'
+        $nsi = Join-Path $PSScriptRoot 'release\vikings-larp-setup.nsi'
         $icon = Join-Path $launcherDir 'src-tauri\icons\icon.ico'
         $setup = Join-Path $stage $setupName
         # Derive the uninstaller from the ZIP allowlist. User scripts and

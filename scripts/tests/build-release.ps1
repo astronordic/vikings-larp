@@ -31,9 +31,9 @@ try {
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $packager))
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\build-release.ps1') -Destination $packager
     foreach ($file in @('LICENSE', 'ATTRIBUTION.md', 'README.md', 'scripts/get-runtimes.ps1', 'crates/larp-ultrawide/CREDITS.txt',
-        'crates/larp-gpu/d3d12ma/LICENSE.txt', 'crates/larp-gpu/d3d12ma/NOTICES.txt', 'crates/larp-gpu/src/nis/LICENSE.txt', 'crates/larp-gpu/LICENSE-AMD.txt',
-        'licenses/THIRD-PARTY.txt', 'third-party/opus-1.5.2/COPYING', 'third-party/libdeflate-1.27/COPYING', 'launcher/src/fonts/OFL-Unbounded.txt',
-        'launcher/src/fonts/OFL.txt', 'launcher/src/fonts/LICENSE-Yellowtail.txt')) {
+        'crates/larp-gpu/d3d12ma/LICENSE.txt', 'crates/larp-gpu/d3d12ma/NOTICES.txt', 'crates/larp-gpu/src/upscaling/nis/LICENSE.txt', 'crates/larp-gpu/LICENSE-AMD.txt',
+        'licenses/THIRD-PARTY.txt', 'third-party/opus-1.5.2/COPYING', 'third-party/libdeflate-1.27/COPYING', 'launcher/src/assets/fonts/OFL-Unbounded.txt',
+        'launcher/src/assets/fonts/OFL.txt', 'launcher/src/assets/fonts/LICENSE-Yellowtail.txt')) {
         Set-FixtureFile $file 'fixture'
     }
     $package = 'name = "vikings-larp-launcher"' + "`n" + 'version = "1.2.3"'
@@ -98,7 +98,7 @@ try {
         # the real environment helper without invoking cargo, pnpm or NSIS.
         . $packager -TargetDir $target -SkipBuild -SkipInstaller
         # The launcher's pins, for the flat pack and with the NVIDIA variant: what shader_fingerprint_with
-        # of launcher/src-tauri/src/pcsetup.rs gives for these files.
+        # of launcher/src-tauri/src/system/pcsetup.rs gives for these files.
         $pins = (Get-ShaderPackDigest $shaderFiles @($shaderFiles.Keys -ne $shadowVariant)),
             (Get-ShaderPackDigest $shaderFiles @($shaderFiles.Keys))
         if ($pins[0] -ne '57578654625f041fb6a1181cf665691e6fcf8383a571e7efef131fa28563cff7' -or

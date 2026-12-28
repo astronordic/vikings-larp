@@ -5,7 +5,7 @@ import sys
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench"))
 import bench_ab
 
 LEGS = ("open", "city", "fast")
@@ -98,7 +98,7 @@ class ReadsSwitches(unittest.TestCase):
         self.assertTrue(lines[3].startswith("what no switch reads"))
 
     def test_the_patterns_are_those_of_the_runtime(self):
-        source = Path(__file__).resolve().parents[2] / "crates/larp-gpu/src/abtest.rs"
+        source = Path(__file__).resolve().parents[2] / "crates/larp-gpu/src/diagnostics/abtest.rs"
         text = source.read_text(encoding="utf-8")
         self.assertIn("(stretch & (2 * switch as u32 + 1)).count_ones() % 2 == 1", text)
         self.assertIn("const MOST: usize = 8;", text)
