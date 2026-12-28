@@ -16,7 +16,7 @@ body:
     attributes:
       label: vikings-larp version
       description: Shown at the top right of the launcher.
-      placeholder: v0.2.2
+      placeholder: v0.2.3
     validations:
       required: true
 

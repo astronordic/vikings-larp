@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.3 (2026-12-28)
+
+**Nothing changes in the game.** Your prepared shaders, converted textures, saves and settings are kept.
+
+- **The project has a new address:** https://github.com/astronordic/vikings-larp. The launcher looks for updates there, and the links in the README lead there.
+
 ## v0.2.2 (2026-12-28)
 
 **Nothing changes in the game or the launcher.** Your prepared shaders, converted textures, saves and settings are kept.
